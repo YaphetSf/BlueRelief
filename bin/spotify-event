@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""librespot/Raspotify onevent bridge for the BlueRelief status display."""
+"""librespot's onevent hook: writes what Spotify plays to BlueRelief's state file.
+
+`session` is always Spotify's. Everything else belongs to the source that has
+the speaker; bluerelief-server pauses the one that loses it."""
 
 from __future__ import annotations
 
@@ -8,8 +11,6 @@ import os
 import fcntl
 import sys
 import tempfile
-import urllib.error
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,6 @@ from typing import Any
 
 DEFAULT_STATE_DIR = "/run/BlueRelief"
 DEFAULT_STATE_FILE = "state.json"
-DEFAULT_CONTROL_BASE_URL = "http://127.0.0.1:8085"
 VOLUME_MAX = 65535
 
 KNOWN_ENV_KEYS = {
@@ -46,6 +46,7 @@ KNOWN_ENV_KEYS = {
     "POSITION_MS",
     "PUBLISH_TIME",
     "REPEAT",
+    "REPEAT_TRACK",
     "SHOW_NAME",
     "SHUFFLE",
     "SINK_STATUS",
@@ -107,13 +108,6 @@ def default_state() -> dict[str, Any]:
             "name": "Idle",
             "active": False,
             "updated_at": None,
-        },
-        "capabilities": {
-            "transport": False,
-            "volume": False,
-            "seek": False,
-            "browse": False,
-            "queue": False,
         },
         "session": {
             "connected": False,
@@ -199,16 +193,6 @@ def deep_update(target: dict[str, Any], source: dict[str, Any]) -> None:
             target[key] = value
 
 
-def spotify_capabilities() -> dict[str, bool]:
-    return {
-        "transport": True,
-        "volume": True,
-        "seek": True,
-        "browse": True,
-        "queue": False,
-    }
-
-
 def set_spotify_source(state: dict[str, Any], timestamp: str, active: bool = True) -> None:
     state["source"] = {
         "kind": "spotify" if active else "idle",
@@ -216,7 +200,6 @@ def set_spotify_source(state: dict[str, Any], timestamp: str, active: bool = Tru
         "active": active,
         "updated_at": timestamp,
     }
-    state["capabilities"] = spotify_capabilities() if active else default_state()["capabilities"]
 
 
 def active_source_kind(state: dict[str, Any]) -> str | None:
@@ -225,12 +208,6 @@ def active_source_kind(state: dict[str, Any]) -> str | None:
         kind = str(source.get("kind") or "").strip().lower()
         if kind and kind != "idle" and source.get("active", True):
             return kind
-
-    # Legacy state files predate source.kind. If they were actively playing,
-    # the only possible source was Spotify.
-    playback = state.get("playback")
-    if isinstance(playback, dict) and playback.get("is_playing"):
-        return "spotify"
     return None
 
 
@@ -248,20 +225,6 @@ def spotify_claims_source(event: str) -> bool:
 def should_accept_spotify_event(state: dict[str, Any], event: str) -> bool:
     current = active_source_kind(state)
     return spotify_claims_source(event) or current in {None, "spotify"}
-
-
-def pause_source(source: str) -> None:
-    if source not in {"airplay", "spotify"}:
-        return
-    base_url = os.environ.get("BLUERELIEF_CONTROL_BASE_URL", DEFAULT_CONTROL_BASE_URL).rstrip("/")
-    url = f"{base_url}/api/control/pause?source={source}"
-    req = urllib.request.Request(url, method="POST")
-    try:
-        urllib.request.urlopen(req, timeout=1.5).close()
-    except (OSError, urllib.error.URLError, urllib.error.HTTPError):
-        # Arbitration should never break state writes. If bluerelief-web is down
-        # or the old source refuses pause, the latest source still owns state.
-        pass
 
 
 def reset_playback_for_source_switch(state: dict[str, Any]) -> None:
@@ -346,26 +309,10 @@ def update_position(state: dict[str, Any], timestamp: str) -> None:
         state["playback"]["position_updated_at"] = timestamp
 
 
-def apply_event(state: dict[str, Any], timestamp: str) -> tuple[dict[str, Any], str | None] | None:
-    event = env_value("PLAYER_EVENT") or "unknown"
-    if not should_accept_spotify_event(state, event):
-        return None
-
-    previous_source = active_source_kind(state)
-    pause_after_write = (
-        previous_source
-        if spotify_claims_source(event) and previous_source not in {None, "spotify"}
-        else None
-    )
-
-    playback = state["playback"]
-    if pause_after_write is not None:
-        reset_playback_for_source_switch(state)
-    if spotify_claims_source(event) or previous_source == "spotify":
-        set_spotify_source(state, timestamp)
-
+def update_session(state: dict[str, Any], event: str, timestamp: str) -> None:
+    session = state["session"]
     if event == "session_connected":
-        state["session"].update(
+        session.update(
             {
                 "connected": True,
                 "user_name": env_value("USER_NAME"),
@@ -374,18 +321,28 @@ def apply_event(state: dict[str, Any], timestamp: str) -> tuple[dict[str, Any], 
                 "disconnected_at": None,
             }
         )
+    elif event == "session_disconnected":
+        session.update({"connected": False, "disconnected_at": timestamp})
+
+
+def apply_event(state: dict[str, Any], timestamp: str) -> dict[str, Any]:
+    event = env_value("PLAYER_EVENT") or "unknown"
+    update_session(state, event, timestamp)
+    if not should_accept_spotify_event(state, event):
+        return state
+
+    previous_source = active_source_kind(state)
+    playback = state["playback"]
+    if previous_source not in {None, "spotify"}:
+        reset_playback_for_source_switch(state)
+    if spotify_claims_source(event) or previous_source == "spotify":
+        set_spotify_source(state, timestamp)
+
+    if event == "session_connected":
         if playback.get("status") == "disconnected":
             playback["status"] = "connected"
 
     elif event == "session_disconnected":
-        state["session"].update(
-            {
-                "connected": False,
-                "user_name": env_value("USER_NAME") or state["session"].get("user_name"),
-                "connection_id": env_value("CONNECTION_ID") or state["session"].get("connection_id"),
-                "disconnected_at": timestamp,
-            }
-        )
         playback.update(
             {
                 "status": "disconnected",
@@ -458,7 +415,9 @@ def apply_event(state: dict[str, Any], timestamp: str) -> tuple[dict[str, Any], 
         state["settings"]["shuffle"] = bool_value("SHUFFLE")
 
     elif event == "repeat_changed":
-        state["settings"]["repeat"] = bool_value("REPEAT")
+        state["settings"]["repeat"] = (
+            "track" if bool_value("REPEAT_TRACK") else "context" if bool_value("REPEAT") else "off"
+        )
 
     elif event == "auto_play_changed":
         state["settings"]["auto_play"] = bool_value("AUTO_PLAY")
@@ -480,7 +439,7 @@ def apply_event(state: dict[str, Any], timestamp: str) -> tuple[dict[str, Any], 
         "received_at": timestamp,
         "fields": event_fields(),
     }
-    return state, pause_after_write
+    return state
 
 
 def main() -> int:
@@ -488,14 +447,8 @@ def main() -> int:
     timestamp = now_iso()
 
     try:
-        pause_after_write = None
         with open_state_lock(path):
-            applied = apply_event(read_state(path), timestamp)
-            if applied is not None:
-                state, pause_after_write = applied
-                write_state(path, state)
-        if pause_after_write is not None:
-            pause_source(pause_after_write)
+            write_state(path, apply_event(read_state(path), timestamp))
     except Exception as error:
         print(f"spotify-event: {error}", file=sys.stderr)
         return 1

@@ -9,8 +9,7 @@ User=root
 ExecCondition=/usr/local/bin/bluerelief-config check AIRPLAY
 ExecStart=/usr/local/bin/airplay-event \
   --metadata-pipe /run/BlueRelief/airplay-metadata \
-  --artwork-file /run/BlueRelief/airplay-artwork \
-  --artwork-url /api/artwork/airplay
+  --artwork-file /run/BlueRelief/airplay-artwork
 Restart=always
 RestartSec=2
 

@@ -34,8 +34,7 @@
 #   Probe: getInfo names an activeUser, yet librespot has held no TCP
 #   connection other than ZeroConf clients for ≥10 minutes. Not less: on
 #   2026-09-29 a dropped session came back on its own after 201 s, keeping its
-#   credentials — a restart would have lost them, since the credential cache
-#   is off. It reads librespot's own state rather than asking the Web API
+#   credentials. It reads librespot's own state rather than asking the Web API
 #   whether the device is listed, because that token sees one account and the
 #   wedged session belonged to another.
 #

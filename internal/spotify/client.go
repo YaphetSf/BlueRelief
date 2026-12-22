@@ -1,3 +1,5 @@
+// Package spotify is the part of the Spotify Web API BlueRelief uses: the
+// player, always aimed at the speaker, and two library lists.
 package spotify
 
 import (
@@ -15,396 +17,299 @@ import (
 	"time"
 )
 
-const apiBase = "https://api.spotify.com/v1"
+// ErrNoSpeaker means the account cannot see BlueRelief: another account has
+// it, or librespot has restarted without a sign-in.
+var ErrNoSpeaker = errors.New("Choose BlueRelief in Spotify first")
 
-// Sentinels that callers (the HTTP layer in bluerelief-web) map to user-facing
-// statuses. The control link is shallow: anything that isn't one of these is
-// just surfaced as a generic 502/500 with the upstream body.
-var (
-	ErrNoActiveDevice = errors.New("spotify: no active device — start playing on the appliance first")
-	ErrForbidden      = errors.New("spotify: forbidden (Premium required, or scope missing)")
-	ErrRateLimited    = errors.New("spotify: rate limited")
-)
+// Refusal is a player command or a read that Spotify answered with a reason.
+type Refusal struct {
+	Status  int
+	Message string
+}
 
-// Client is a thin Web API wrapper. It is *not* a general-purpose SDK — it
-// owns only the endpoints BlueRelief actually uses (player + a couple of browse
-// reads), because that keeps the error surface and the test surface small.
-//
-// Device resolution is opportunistic: when a control call would otherwise
-// return 404 "no active device", we look up the librespot device by name and
-// retry with an explicit device_id. The result is cached so the lookup costs
-// at most one extra round trip per cold start.
+func (r *Refusal) Error() string { return r.Message }
+
+// Tokens gives a device's access token; refused is one Spotify has just turned down.
+type Tokens interface {
+	AccessToken(ctx context.Context, device, refused string) (string, error)
+}
+
+// Client acts as whichever device's account a call names.
 type Client struct {
-	auth       *Manager
-	deviceName string
-	http       *http.Client
+	tokens  Tokens
+	speaker string
+	base    string
+	client  *http.Client
 
-	mu       sync.Mutex
-	deviceID string
+	mu  sync.Mutex
+	ids map[string]string
 }
 
-func NewClient(auth *Manager, deviceName string) *Client {
+func NewClient(tokens Tokens, speaker string) *Client {
+	return NewClientAt("https://api.spotify.com/v1", tokens, speaker)
+}
+
+// NewClientAt talks to the Web API at another address, for tests.
+func NewClientAt(base string, tokens Tokens, speaker string) *Client {
 	return &Client{
-		auth:       auth,
-		deviceName: deviceName,
-		http:       &http.Client{Timeout: 8 * time.Second},
+		tokens:  tokens,
+		speaker: speaker,
+		base:    base,
+		client:  &http.Client{Timeout: 8 * time.Second},
+		ids:     map[string]string{},
 	}
 }
 
-// DeviceName is the librespot device name we'll target (matches
-// LIBRESPOT_DEVICE_NAME on the board, e.g. "BlueRelief" or the hostname).
-func (c *Client) DeviceName() string { return c.deviceName }
-
-// ── Player ──────────────────────────────────────────────────────────────
-
-// Play resumes playback. If contextURI is non-empty (album/playlist URI) it
-// starts that context from the beginning. trackURIs is an optional list to
-// queue/play — leave nil for "just resume".
-func (c *Client) Play(ctx context.Context, contextURI string, trackURIs []string) error {
-	body := map[string]any{}
-	if contextURI != "" {
-		body["context_uri"] = contextURI
-	}
-	if len(trackURIs) > 0 {
-		body["uris"] = trackURIs
-	}
-	return c.playerWrite(ctx, http.MethodPut, "/me/player/play", body)
-}
-
-func (c *Client) Pause(ctx context.Context) error {
-	return c.playerWrite(ctx, http.MethodPut, "/me/player/pause", nil)
-}
-
-func (c *Client) Next(ctx context.Context) error {
-	return c.playerWrite(ctx, http.MethodPost, "/me/player/next", nil)
-}
-
-func (c *Client) Previous(ctx context.Context) error {
-	return c.playerWrite(ctx, http.MethodPost, "/me/player/previous", nil)
-}
-
-func (c *Client) Seek(ctx context.Context, positionMS int) error {
-	if positionMS < 0 {
-		positionMS = 0
-	}
-	return c.playerWrite(ctx, http.MethodPut, "/me/player/seek?position_ms="+strconv.Itoa(positionMS), nil)
-}
-
-func (c *Client) Volume(ctx context.Context, percent int) error {
-	if percent < 0 {
-		percent = 0
-	}
-	if percent > 100 {
-		percent = 100
-	}
-	return c.playerWrite(ctx, http.MethodPut, "/me/player/volume?volume_percent="+strconv.Itoa(percent), nil)
-}
-
-func (c *Client) Shuffle(ctx context.Context, on bool) error {
-	return c.playerWrite(ctx, http.MethodPut, "/me/player/shuffle?state="+strconv.FormatBool(on), nil)
-}
-
-// Repeat state is one of "off", "context", "track" (Spotify's vocabulary).
-func (c *Client) Repeat(ctx context.Context, state string) error {
-	switch state {
-	case "off", "context", "track":
-	default:
-		return fmt.Errorf("spotify: invalid repeat state %q", state)
-	}
-	return c.playerWrite(ctx, http.MethodPut, "/me/player/repeat?state="+state, nil)
-}
-
-// Transfer hands the active playback session to deviceID. We use this when a
-// control call returned ErrNoActiveDevice — Spotify needs a session "owner"
-// before play/pause apply.
-func (c *Client) Transfer(ctx context.Context, deviceID string, play bool) error {
-	body := map[string]any{
-		"device_ids": []string{deviceID},
-		"play":       play,
-	}
-	_, err := c.do(ctx, http.MethodPut, "/me/player", body, nil)
-	return err
-}
-
-// playerWrite is the shared body for play/pause/next/previous/seek/volume/etc.
-// It transparently handles "no active device" by transferring to our librespot
-// device and retrying once.
-func (c *Client) playerWrite(ctx context.Context, method, path string, body any) error {
-	_, err := c.do(ctx, method, path, body, nil)
-	if errors.Is(err, ErrNoActiveDevice) {
-		dev, derr := c.resolveDevice(ctx)
-		if derr != nil {
-			return fmt.Errorf("no active device, and: %w", derr)
-		}
-		// Append device_id to the query, then re-issue.
-		sep := "?"
-		if strings.Contains(path, "?") {
-			sep = "&"
-		}
-		// Transfer first (without auto-play); the original command then takes
-		// effect on the now-active device.
-		if terr := c.Transfer(ctx, dev, false); terr != nil {
-			return fmt.Errorf("transfer to %s: %w", c.deviceName, terr)
-		}
-		_, err = c.do(ctx, method, path+sep+"device_id="+url.QueryEscape(dev), body, nil)
-	}
-	return err
-}
-
-// ── Devices / Browse ────────────────────────────────────────────────────
-
-type Device struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	IsActive bool   `json:"is_active"`
-	Volume   int    `json:"volume_percent"`
-}
-
-func (c *Client) Devices(ctx context.Context) ([]Device, error) {
-	var resp struct {
-		Devices []Device `json:"devices"`
-	}
-	if _, err := c.do(ctx, http.MethodGet, "/me/player/devices", nil, &resp); err != nil {
-		return nil, err
-	}
-	return resp.Devices, nil
-}
-
-// resolveDevice finds the librespot device by name (case-insensitive) and
-// caches its id. The cache is invalidated implicitly: if the cached id stops
-// working (librespot restart usually rotates it), the next call will 404
-// again and we re-resolve.
-func (c *Client) resolveDevice(ctx context.Context) (string, error) {
+// Forget drops what is cached for a device whose account changed.
+func (c *Client) Forget(device string) {
 	c.mu.Lock()
-	cached := c.deviceID
-	c.mu.Unlock()
-	if cached != "" {
-		return cached, nil
+	defer c.mu.Unlock()
+	delete(c.ids, device)
+}
+
+// Play resumes, or starts a context or a list of tracks when one is given.
+func (c *Client) Play(ctx context.Context, device, playContext string, tracks []string) error {
+	var body any
+	if playContext != "" {
+		body = map[string]any{"context_uri": playContext}
+	} else if len(tracks) > 0 {
+		body = map[string]any{"uris": tracks}
 	}
-	devices, err := c.Devices(ctx)
+	return c.command(ctx, device, http.MethodPut, "play", nil, body)
+}
+
+func (c *Client) Pause(ctx context.Context, device string) error {
+	return c.command(ctx, device, http.MethodPut, "pause", nil, nil)
+}
+
+func (c *Client) Next(ctx context.Context, device string) error {
+	return c.command(ctx, device, http.MethodPost, "next", nil, nil)
+}
+
+func (c *Client) Previous(ctx context.Context, device string) error {
+	return c.command(ctx, device, http.MethodPost, "previous", nil, nil)
+}
+
+func (c *Client) Seek(ctx context.Context, device string, positionMS int) error {
+	return c.command(ctx, device, http.MethodPut, "seek", url.Values{"position_ms": {strconv.Itoa(positionMS)}}, nil)
+}
+
+func (c *Client) Volume(ctx context.Context, device string, percent int) error {
+	return c.command(ctx, device, http.MethodPut, "volume", url.Values{"volume_percent": {strconv.Itoa(percent)}}, nil)
+}
+
+func (c *Client) Shuffle(ctx context.Context, device string, on bool) error {
+	return c.command(ctx, device, http.MethodPut, "shuffle", url.Values{"state": {strconv.FormatBool(on)}}, nil)
+}
+
+// Repeat takes Spotify's own words: off, context or track.
+func (c *Client) Repeat(ctx context.Context, device, mode string) error {
+	return c.command(ctx, device, http.MethodPut, "repeat", url.Values{"state": {mode}}, nil)
+}
+
+// command names the speaker on every call, so it never reaches a phone or a
+// Mac the account is playing on instead. Spotify forgets a speaker's ID when
+// it leaves, so a command that finds none looks once more.
+func (c *Client) command(ctx context.Context, device, method, action string, query url.Values, body any) error {
+	id, cached, err := c.find(ctx, device)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if c.deviceName == "" {
-		return "", errors.New("spotify: no device name configured (SPOTIFY_DEVICE_NAME)")
+	if query == nil {
+		query = url.Values{}
 	}
-	for _, d := range devices {
-		if strings.EqualFold(d.Name, c.deviceName) {
+	send := func(id string) error {
+		query.Set("device_id", id)
+		return c.do(ctx, device, method, "/me/player/"+action+"?"+query.Encode(), body, nil)
+	}
+	err = send(id)
+	var refusal *Refusal
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound {
+		return err
+	}
+	c.mu.Lock()
+	delete(c.ids, device)
+	c.mu.Unlock()
+	if !cached {
+		return ErrNoSpeaker
+	}
+	if id, _, err = c.find(ctx, device); err != nil {
+		return err
+	}
+	return send(id)
+}
+
+func (c *Client) find(ctx context.Context, device string) (id string, cached bool, err error) {
+	c.mu.Lock()
+	id, cached = c.ids[device]
+	c.mu.Unlock()
+	if cached {
+		return id, true, nil
+	}
+	var reply struct {
+		Devices []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"devices"`
+	}
+	if err := c.do(ctx, device, http.MethodGet, "/me/player/devices", nil, &reply); err != nil {
+		return "", false, err
+	}
+	for _, found := range reply.Devices {
+		if found.Name == c.speaker && found.ID != "" {
 			c.mu.Lock()
-			c.deviceID = d.ID
+			c.ids[device] = found.ID
 			c.mu.Unlock()
-			return d.ID, nil
+			return found.ID, false, nil
 		}
 	}
-	return "", fmt.Errorf("spotify: device %q not found among %d available devices — is raspotify running?", c.deviceName, len(devices))
+	return "", false, ErrNoSpeaker
 }
 
-// Playlist is the trimmed shape we send to the UI. We deliberately drop most
-// of Spotify's playlist payload to keep `/api/library/playlists` small enough
-// for a 10" touch list.
 type Playlist struct {
-	URI    string `json:"uri"`
-	Name   string `json:"name"`
-	Owner  string `json:"owner"`
-	Image  string `json:"image"`
-	Tracks int    `json:"tracks"`
+	URI     string `json:"uri"`
+	Name    string `json:"name"`
+	Artwork string `json:"artwork,omitempty"`
+	Tracks  int    `json:"tracks"`
 }
 
-func (c *Client) Playlists(ctx context.Context, limit int) ([]Playlist, error) {
-	if limit <= 0 {
-		limit = 50
+type images []struct {
+	URL string `json:"url"`
+}
+
+func (i images) first() string {
+	if len(i) == 0 {
+		return ""
 	}
-	var raw struct {
-		Items []struct {
-			URI    string `json:"uri"`
-			Name   string `json:"name"`
-			Images []struct {
-				URL string `json:"url"`
-			} `json:"images"`
-			Owner struct {
-				DisplayName string `json:"display_name"`
-				ID          string `json:"id"`
-			} `json:"owner"`
-			Tracks struct {
-				Total int `json:"total"`
+	return i[0].URL
+}
+
+// Playlists reads the account's first 200.
+func (c *Client) Playlists(ctx context.Context, device string) ([]Playlist, error) {
+	playlists := []Playlist{}
+	for offset := 0; offset < 200; offset += 50 {
+		var page struct {
+			Next  string `json:"next"`
+			Items []*struct {
+				URI    string `json:"uri"`
+				Name   string `json:"name"`
+				Images images `json:"images"`
+				Items  struct {
+					Total int `json:"total"`
+				} `json:"items"`
 			} `json:"items"`
-		} `json:"items"`
-	}
-	path := fmt.Sprintf("/me/playlists?limit=%d", limit)
-	if _, err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
-		return nil, err
-	}
-	out := make([]Playlist, 0, len(raw.Items))
-	for _, item := range raw.Items {
-		owner := item.Owner.DisplayName
-		if owner == "" {
-			owner = item.Owner.ID
 		}
-		img := ""
-		if len(item.Images) > 0 {
-			img = item.Images[0].URL
+		if err := c.do(ctx, device, http.MethodGet, fmt.Sprintf("/me/playlists?limit=50&offset=%d", offset), nil, &page); err != nil {
+			return nil, err
 		}
-		out = append(out, Playlist{
-			URI:    item.URI,
-			Name:   item.Name,
-			Owner:  owner,
-			Image:  img,
-			Tracks: item.Tracks.Total,
-		})
+		for _, item := range page.Items {
+			if item != nil {
+				playlists = append(playlists, Playlist{item.URI, item.Name, item.Images.first(), item.Items.Total})
+			}
+		}
+		if page.Next == "" {
+			break
+		}
 	}
-	return out, nil
+	return playlists, nil
 }
 
-// RecentTrack is a flat view over /me/player/recently-played. The web UI
-// groups by context (album/playlist) to make the "tap to resume" target
-// bigger; that grouping is the front end's job.
-type RecentTrack struct {
-	URI         string `json:"uri"`
-	Name        string `json:"name"`
-	Artists     string `json:"artists"`
-	Album       string `json:"album"`
-	Image       string `json:"image"`
-	ContextURI  string `json:"context_uri,omitempty"`
-	ContextType string `json:"context_type,omitempty"`
-	PlayedAt    string `json:"played_at"`
+type Track struct {
+	URI     string   `json:"uri"`
+	Name    string   `json:"name"`
+	Artists []string `json:"artists"`
+	Artwork string   `json:"artwork,omitempty"`
 }
 
-func (c *Client) RecentlyPlayed(ctx context.Context, limit int) ([]RecentTrack, error) {
-	if limit <= 0 {
-		limit = 25
-	}
-	var raw struct {
+// Recent lists the last tracks played, each once, newest first.
+func (c *Client) Recent(ctx context.Context, device string) ([]Track, error) {
+	var page struct {
 		Items []struct {
-			PlayedAt string `json:"played_at"`
-			Track    struct {
+			Track struct {
 				URI     string `json:"uri"`
 				Name    string `json:"name"`
 				Artists []struct {
 					Name string `json:"name"`
 				} `json:"artists"`
 				Album struct {
-					Name   string `json:"name"`
-					Images []struct {
-						URL string `json:"url"`
-					} `json:"images"`
+					Images images `json:"images"`
 				} `json:"album"`
 			} `json:"track"`
-			Context *struct {
-				URI  string `json:"uri"`
-				Type string `json:"type"`
-			} `json:"context"`
 		} `json:"items"`
 	}
-	path := fmt.Sprintf("/me/player/recently-played?limit=%d", limit)
-	if _, err := c.do(ctx, http.MethodGet, path, nil, &raw); err != nil {
+	if err := c.do(ctx, device, http.MethodGet, "/me/player/recently-played?limit=50", nil, &page); err != nil {
 		return nil, err
 	}
-	out := make([]RecentTrack, 0, len(raw.Items))
-	for _, item := range raw.Items {
-		artists := make([]string, 0, len(item.Track.Artists))
-		for _, a := range item.Track.Artists {
-			artists = append(artists, a.Name)
+	tracks := []Track{}
+	seen := map[string]bool{}
+	for _, item := range page.Items {
+		if item.Track.URI == "" || seen[item.Track.URI] {
+			continue
 		}
-		img := ""
-		if len(item.Track.Album.Images) > 0 {
-			img = item.Track.Album.Images[0].URL
+		seen[item.Track.URI] = true
+		artists := []string{}
+		for _, artist := range item.Track.Artists {
+			artists = append(artists, artist.Name)
 		}
-		rt := RecentTrack{
-			URI:      item.Track.URI,
-			Name:     item.Track.Name,
-			Artists:  strings.Join(artists, ", "),
-			Album:    item.Track.Album.Name,
-			Image:    img,
-			PlayedAt: item.PlayedAt,
-		}
-		if item.Context != nil {
-			rt.ContextURI = item.Context.URI
-			rt.ContextType = item.Context.Type
-		}
-		out = append(out, rt)
+		tracks = append(tracks, Track{item.Track.URI, item.Track.Name, artists, item.Track.Album.Images.first()})
 	}
-	return out, nil
+	return tracks, nil
 }
 
-// ── Transport ───────────────────────────────────────────────────────────
-
-// do is the single point that signs requests, retries on 401, and converts
-// status codes into the sentinel errors above. Keeping it as the only HTTP
-// path means there is one place to instrument or change auth handling.
-func (c *Client) do(ctx context.Context, method, path string, body any, out any) (*http.Response, error) {
-	resp, err := c.send(ctx, method, path, body, false)
+func (c *Client) do(ctx context.Context, device, method, path string, body, reply any) error {
+	response, token, err := c.send(ctx, device, method, path, body, "")
+	if err == nil && response.StatusCode == http.StatusUnauthorized {
+		response.Body.Close()
+		response, _, err = c.send(ctx, device, method, path, body, token)
+	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		// Force a refresh and retry exactly once. Spotify can revoke tokens
-		// out-of-band, so a 401 isn't always "expired" — but a single retry
-		// is cheap and disambiguates expiry from revocation.
-		resp.Body.Close()
-		resp, err = c.send(ctx, method, path, body, true)
-		if err != nil {
-			return nil, err
+	defer response.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	if err != nil {
+		return err
+	}
+	if response.StatusCode >= 300 {
+		var refused struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
 		}
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if out != nil && resp.StatusCode != http.StatusNoContent {
-			if err := json.NewDecoder(resp.Body).Decode(out); err != nil && err != io.EOF {
-				return resp, fmt.Errorf("decode %s: %w", path, err)
-			}
+		json.Unmarshal(data, &refused)
+		message := strings.TrimPrefix(refused.Error.Message, "Player command failed: ")
+		if message == "" {
+			message = fmt.Sprintf("Spotify answered %d", response.StatusCode)
 		}
-		return resp, nil
+		return &Refusal{response.StatusCode, message}
 	}
-
-	bodyBytes, _ := io.ReadAll(resp.Body)
-	bodyText := strings.TrimSpace(string(bodyBytes))
-
-	switch resp.StatusCode {
-	case http.StatusNotFound:
-		// Spotify returns 404 for "no active device" — distinguish from a
-		// real 404 (e.g. wrong endpoint) by sniffing the reason in the body.
-		if strings.Contains(strings.ToLower(bodyText), "no active device") {
-			return resp, ErrNoActiveDevice
-		}
-		return resp, fmt.Errorf("404 %s: %s", path, bodyText)
-	case http.StatusForbidden:
-		return resp, ErrForbidden
-	case http.StatusTooManyRequests:
-		return resp, ErrRateLimited
+	if reply == nil {
+		return nil
 	}
-	return resp, fmt.Errorf("%s %s: %d %s", method, path, resp.StatusCode, bodyText)
+	return json.Unmarshal(data, reply)
 }
 
-func (c *Client) send(ctx context.Context, method, path string, body any, forceRefresh bool) (*http.Response, error) {
-	if forceRefresh {
-		// Expire the cache so AccessToken triggers a refresh.
-		c.auth.mu.Lock()
-		c.auth.token.ExpiresAt = time.Now().Add(-time.Minute)
-		c.auth.mu.Unlock()
-	}
-	token, err := c.auth.AccessToken(ctx)
+func (c *Client) send(ctx context.Context, device, method, path string, body any, refused string) (*http.Response, string, error) {
+	token, err := c.tokens.AccessToken(ctx, device, refused)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-
-	var reader io.Reader
+	var content io.Reader
 	if body != nil {
-		buf, err := json.Marshal(body)
+		data, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		reader = bytes.NewReader(buf)
+		content = bytes.NewReader(data)
 	}
-
-	req, err := http.NewRequestWithContext(ctx, method, apiBase+path, reader)
+	request, err := http.NewRequestWithContext(ctx, method, c.base+path, content)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Authorization", "Bearer "+token)
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Content-Type", "application/json")
 	}
-	return c.http.Do(req)
+	response, err := c.client.Do(request)
+	return response, token, err
 }

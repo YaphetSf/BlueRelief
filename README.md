@@ -1,44 +1,77 @@
 # BlueRelief
 
 Music appliance on a Radxa ROCK 4C+. Spotify Connect (raspotify) and AirPlay
-(shairport-sync) both write `/run/BlueRelief/state.json`; `bluerelief-web`
-serves it on `:8085` over SSE; `bluerelief-gio` renders it under sway on a
-1920×1080 DisplayPort touch panel.
+(shairport-sync) both write `/run/BlueRelief/state.json`; `bluerelief-server`
+serves it on `:8085` and controls both. Its one client is
+[Incandenza](../Incandenza): a row on Home and a player page.
 
 ```
-raspotify ─┐                        ┌─ bluerelief-gio  (panel, sway)
-           ├─ state.json ─ bluerelief-web :8085 ─┤
-shairport ─┘                        └─ browser     (ssh -L)
+raspotify ─ spotify-event ─┐
+                           ├─ state.json ─ bluerelief-server :8085 ─ BlueReliefClient ─ Incandenza
+shairport ─ airplay-event ─┘                 │
+                                             └─ Spotify Web API, shairport-sync's MPRIS bus
 ```
+
+## API
+
+Every request carries `Authorization: Bearer <device key>`, checked against
+`~/.config/incandenza/devices.toml` for the service `music`. The contract is
+Incandenza's `docs/devices.md`; `hub/devices.py` there puts the file here.
+
+| Route | Does |
+|---|---|
+| `GET /v1/player` | source, track, position, volume, shuffle, repeat |
+| `GET /v1/events` | the same as `player` events, on every change |
+| `POST /v1/player/{play,pause,next,previous}` | `play` takes `{"context": uri}` or `{"tracks": [uri]}` to start something |
+| `POST /v1/player/{volume,seek,shuffle,repeat}` | `{"percent"}`, `{"position_ms"}`, `{"on"}`, `{"mode": "off"\|"context"\|"track"}` |
+| `GET /v1/library/{playlists,recent}` | the caller's own |
+| `GET /v1/artwork` | AirPlay's current cover |
+| `GET`, `POST`, `DELETE /v1/account`, `POST /v1/account/login` | the caller's Spotify account |
+
+`BlueReliefClient/` is that wire in Swift, and the only thing that speaks it.
+
+**Accounts.** Each device key connects its own Spotify account from the app;
+`/var/lib/BlueRelief/accounts.json` holds them by the key's name. Play, pause,
+skip, volume and the rest act as the account that has the speaker
+(`session.user_name`), whoever asks; if nobody connected that one, as the
+caller's. Playlists and starting something are always the caller's.
+
+**One source at a time.** When AirPlay or Spotify takes the speaker, the server
+pauses the other.
 
 ## Deploy
 
 ```sh
-./scripts/push-pull-rock.sh "commit message"
+./scripts/deploy.sh
 ```
 
-Commits, pushes, SSHes into `BlueRelief`, rebuilds, and installs + restarts
-only what changed. It will not restart a feature you have switched off.
+Pushes the branch, builds on the board, and installs and restarts only what
+changed. Commit first. It will not restart a feature you have switched off, and
+it restarts raspotify, which stops the music, only when its config changed.
+
+## Tests
+
+```sh
+go test ./...
+uv run python -m unittest discover -s tests   # the event scripts
+swift test --package-path BlueReliefClient
+```
 
 ## Feature switches
 
 Every feature is one key in `/etc/BlueRelief/bluerelief.conf` **on the board**.
 
 ```sh
-ssh BlueRelief bluerelief-config                    # what's on
-ssh BlueRelief 'sudo bluerelief-config PANEL off'   # set + apply
+ssh BlueRelief bluerelief-config                      # what's on
+ssh BlueRelief 'sudo bluerelief-config AIRPLAY off'   # set + apply
 ```
 
 | Key | Values | `off` means |
 |---|---|---|
 | `SPOTIFY` | `on` `off` | no Spotify Connect |
 | `AIRPLAY` | `on` `off` | no AirPlay receiver |
-| `PANEL` | `on` `off` | no screen — compositor, UI and blanking all skipped |
 | `WATCHDOG` | `on` `off` | no librespot unwedging probe |
-| `LYRICS` | `on` `off` | no LRCLIB lookup |
-| `SCREEN_IDLE` | `5m` `off` | idle time before the panel blanks |
-| `AIRPLAY_CONTROL` | `mpris` `playerctl` `none` | AirPlay transport backend |
-| `SPOTIFY_CLIENT_ID` | app ID | empty = read-only UI |
+| `SPOTIFY_CLIENT_ID` | app ID | empty = no accounts, no Spotify control |
 | `SPOTIFY_DEVICE_NAME` | device name | must match `LIBRESPOT_NAME` |
 
 Switches are systemd `ExecCondition=`, so an `off` feature is **skipped** at
@@ -51,9 +84,8 @@ is the only copy — a deploy creates it once from
 ## Check
 
 ```sh
-ssh BlueRelief bluerelief-status        # switches, services, state, display
-ssh BlueRelief 'journalctl -u bluerelief-web -n 50'
-ssh -L 8085:127.0.0.1:8085 BlueRelief   # then open http://localhost:8085
+ssh BlueRelief bluerelief-status        # switches, services, API, state, resets
+ssh BlueRelief 'sudo journalctl -u bluerelief-server -n 50'
 ```
 
 ## Host tunables
@@ -111,33 +143,18 @@ until raspotify ships a librespot that contains 53faaca.
 The symptom that it is gone: `Failed to resolve index by Some(Uri(""))` in the
 journal on every tap.
 
-## Preview on the Mac
-
-```sh
-go build ./cmd/bluerelief-web ./cmd/bluerelief-gio
-./bluerelief-web --mock --mock-path fixtures/state-with-lyrics.json --addr :8085
-./bluerelief-gio        # or just open http://localhost:8085
-```
-
-Fixtures: `state-playing`, `state-paused`, `state-disconnected`,
-`state-airplay`, `state-with-lyrics`.
-
 ## One-time setup
 
-**Spotify control link** — mint a token on the Mac, ship it, point the config
-at your app:
+**The Spotify app** — at developer.spotify.com/dashboard, PKCE, redirect URI
+`incandenza-spotify://callback`, Web API. In development mode only the accounts
+under User Management can connect. Then
+`ssh BlueRelief 'sudo bluerelief-config SPOTIFY_CLIENT_ID <id>'`.
 
-```sh
-export SPOTIFY_CLIENT_ID=...            # developer.spotify.com, PKCE,
-go run ./cmd/bluerelief-auth            # redirect http://127.0.0.1:8888/callback
-scp spotify-token.json BlueRelief:/tmp/
-ssh BlueRelief 'sudo install -D -m 0600 -o ding -g ding \
-  /tmp/spotify-token.json /var/lib/BlueRelief/spotify-token.json'
-ssh BlueRelief "sudo bluerelief-config SPOTIFY_CLIENT_ID $SPOTIFY_CLIENT_ID"
-```
+**Device keys** — `uv run hub/devices.py list` in Incandenza copies the registry here.
 
-Without it the UI is read-only: now-playing renders, transport and Browse are
-disabled.
+**The first sign-in** — pick BlueRelief in Spotify once, on the home Wi-Fi.
+librespot keeps the last account that did (`/var/lib/raspotify`), so restarts
+and reboots come back signed in.
 
 **AirPlay** — additive, runs alongside raspotify:
 
@@ -155,13 +172,10 @@ board. It rewrites `/etc/raspotify/conf` and bounces raspotify.
 ## Layout
 
 ```
-cmd/          bluerelief-web · -gio · -screen · -auth
-internal/     state schema · spotify client · lyrics · embedded web assets
-bin/          bluerelief-config · -status · -watchdog · spotify-event · airplay-event
-etc/          systemd units · sway config · bluerelief.conf.example
-scripts/      push-pull-rock.sh · install-event-bridge.sh
-fixtures/     sample state.json for --mock
+cmd/bluerelief-server   the service
+internal/               server · devices (keys) · accounts · spotify · airplay · state
+BlueReliefClient/       the Swift client Incandenza links
+bin/                    bluerelief-config · -status · -watchdog · -bootcause · spotify-event · airplay-event
+etc/                    systemd units · bluerelief.conf.example · host tunables
+scripts/                deploy.sh · install-event-bridge.sh
 ```
-
-The UI is `internal/web/assets/` embedded via `go:embed`, so `go build` is the
-frontend build.

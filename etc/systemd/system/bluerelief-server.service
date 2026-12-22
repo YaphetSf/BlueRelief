@@ -1,0 +1,20 @@
+[Unit]
+Description=BlueRelief music service (state.json, Spotify and AirPlay control for Incandenza)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ding
+# /var/lib/BlueRelief holds accounts.json, the Spotify sign-ins.
+StateDirectory=BlueRelief
+StateDirectoryMode=0700
+UMask=0077
+# Keys read here: SPOTIFY_CLIENT_ID, SPOTIFY_DEVICE_NAME.
+EnvironmentFile=-/etc/BlueRelief/bluerelief.conf
+ExecStart=/usr/local/bin/bluerelief-server
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

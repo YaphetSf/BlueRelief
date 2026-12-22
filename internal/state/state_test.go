@@ -7,157 +7,67 @@ import (
 	"time"
 )
 
-func TestLoadTrackState(t *testing.T) {
+func load(t *testing.T, text string) State {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "state.json")
-	body := `{
-		"schema_version": 1,
-		"updated_at": "2026-05-14T13:38:52.989Z",
-		"session": {"connected": true},
-		"playback": {"status": "playing", "is_playing": true, "position_ms": 1234},
-		"settings": {"volume_percent": 70, "shuffle": true, "repeat": "off"},
-		"track": {
-			"id": "track-1",
-			"name": "Dani California",
-			"artists": ["Red Hot Chili Peppers"],
-			"album": "Stadium Arcadium",
-			"duration_ms": 282160,
-			"covers": ["", "https://example.invalid/cover.jpg"]
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func TestPositionRunsOnlyWhilePlaying(t *testing.T) {
+	text := `{"playback": {"is_playing": %, "position_ms": 10000,
+		"position_updated_at": "2026-05-14T15:22:15.144Z"}, "track": {"duration_ms": 60000}}`
+	at := time.Date(2026, 5, 14, 15, 22, 20, 144e6, time.UTC)
+	for playing, want := range map[string]int{"true": 15000, "false": 10000} {
+		state := load(t, replace(text, playing))
+		if got := state.PositionMS(at); got != want {
+			t.Errorf("playing %s: %d, want %d", playing, got, want)
 		}
-	}`
-
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
+		if got := state.PositionMS(at.Add(-time.Hour)); got != 10000 {
+			t.Errorf("playing %s before the clock was set: %d", playing, got)
+		}
 	}
-
-	snapshot, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if got := snapshot.ArtistText(); got != "Red Hot Chili Peppers" {
-		t.Fatalf("ArtistText() = %q", got)
-	}
-	if got := snapshot.CoverKey(); got != "track-1" {
-		t.Fatalf("CoverKey() = %q", got)
-	}
-	if got := snapshot.CoverURLs(); len(got) != 1 || got[0] != "https://example.invalid/cover.jpg" {
-		t.Fatalf("CoverURLs() = %#v", got)
-	}
-	if filled, label := snapshot.Progress(10); filled != 0 || label != "0:01 / 4:42" {
-		t.Fatalf("Progress() = %d, %q", filled, label)
+	if got := load(t, replace(text, "true")).PositionMS(at.Add(time.Hour)); got != 60000 {
+		t.Errorf("past the end: %d", got)
 	}
 }
 
-func TestLoadMissingFileReturnsDisconnectedState(t *testing.T) {
-	snapshot, err := Load(filepath.Join(t.TempDir(), "missing.json"))
-	if err == nil {
-		t.Fatal("expected an error")
+func replace(text, value string) string {
+	for i := range text {
+		if text[i] == '%' {
+			return text[:i] + value + text[i+1:]
+		}
 	}
-	if got := snapshot.StatusText(); got != "disconnected" {
-		t.Fatalf("StatusText() = %q", got)
+	return text
+}
+
+func TestPlayingNamesTheActiveSource(t *testing.T) {
+	for text, want := range map[string]string{
+		`{}`: "",
+		`{"source": {"kind": "idle", "active": false}}`:    "",
+		`{"source": {"kind": "airplay", "active": false}}`: "",
+		`{"source": {"kind": "airplay", "active": true}}`:  AirPlay,
+		`{"source": {"kind": "spotify", "active": true}}`:  Spotify,
+	} {
+		if got := load(t, text).Playing(); got != want {
+			t.Errorf("%s: %q, want %q", text, got, want)
+		}
 	}
 }
 
-func TestLoadBooleanRepeatState(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
-	body := `{
-		"playback": {"status": "playing"},
-		"settings": {"repeat": false}
-	}`
-
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-		t.Fatal(err)
+func TestNullsAndMissingFileLoad(t *testing.T) {
+	state := load(t, `{"playback": {"position_ms": null, "position_updated_at": null}, "track": null,
+		"settings": {"repeat": null, "shuffle": null, "volume_percent": null}, "session": {"user_name": null}}`)
+	if state.PositionMS(time.Now()) != 0 || state.Track != nil || state.Settings.Repeat != nil {
+		t.Fatalf("state = %+v", state)
 	}
-
-	snapshot, err := Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := snapshot.Settings.Repeat.String(); got != "off" {
-		t.Fatalf("Repeat.String() = %q", got)
-	}
-}
-
-func TestSourceAndCapabilitiesDefaultToSpotifyForLegacyState(t *testing.T) {
-	snapshot := State{}
-	if got := snapshot.SourceKind(); got != "spotify" {
-		t.Fatalf("SourceKind() = %q", got)
-	}
-	if got := snapshot.SourceLabel(); got != "SPOTIFY" {
-		t.Fatalf("SourceLabel() = %q", got)
-	}
-	if !snapshot.Can("transport") || !snapshot.Can("seek") || !snapshot.Can("browse") {
-		t.Fatalf("legacy capabilities = %#v, want spotify controls enabled", snapshot.EffectiveCapabilities())
-	}
-}
-
-func TestAirPlayCapabilitiesDisableSeekAndBrowse(t *testing.T) {
-	snapshot := State{
-		Source: Source{Kind: "airplay", Name: "AirPlay", Active: true},
-		Capabilities: Capabilities{
-			Transport: true,
-			Volume:    true,
-		},
-	}
-	if got := snapshot.SourceLabel(); got != "AIRPLAY" {
-		t.Fatalf("SourceLabel() = %q", got)
-	}
-	if !snapshot.Can("transport") || !snapshot.Can("volume") {
-		t.Fatalf("airplay transport/volume should be enabled")
-	}
-	if snapshot.Can("seek") || snapshot.Can("browse") {
-		t.Fatalf("airplay seek/browse should be disabled")
-	}
-}
-
-func TestProgressAtEstimatesPlayingPosition(t *testing.T) {
-	position := 10_000
-	duration := 60_000
-	snapshot := State{
-		Playback: Playback{
-			Status:            "playing",
-			IsPlaying:         true,
-			PositionMS:        &position,
-			PositionUpdatedAt: "2026-05-14T15:22:15.144Z",
-		},
-		Track: &Track{DurationMS: &duration},
-	}
-	now, err := time.Parse(time.RFC3339Nano, "2026-05-14T15:22:20.144Z")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	filled, label := snapshot.ProgressAt(12, now)
-	if filled != 3 {
-		t.Fatalf("filled = %d", filled)
-	}
-	if label != "0:15 / 1:00" {
-		t.Fatalf("label = %q", label)
-	}
-}
-
-func TestProgressAtDoesNotEstimatePausedPosition(t *testing.T) {
-	position := 10_000
-	duration := 60_000
-	snapshot := State{
-		Playback: Playback{
-			Status:            "paused",
-			IsPlaying:         false,
-			PositionMS:        &position,
-			PositionUpdatedAt: "2026-05-14T15:22:15.144Z",
-		},
-		Track: &Track{DurationMS: &duration},
-	}
-	now, err := time.Parse(time.RFC3339Nano, "2026-05-14T15:22:20.144Z")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	filled, label := snapshot.ProgressAt(12, now)
-	if filled != 2 {
-		t.Fatalf("filled = %d", filled)
-	}
-	if label != "0:10 / 1:00" {
-		t.Fatalf("label = %q", label)
+	if _, err := Load(filepath.Join(t.TempDir(), "missing.json")); !os.IsNotExist(err) {
+		t.Fatalf("err = %v", err)
 	}
 }
