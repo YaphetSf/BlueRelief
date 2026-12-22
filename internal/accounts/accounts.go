@@ -33,6 +33,10 @@ var scopes = []string{
 	"playlist-read-private",
 	"playlist-read-collaborative",
 	"user-read-recently-played",
+	// For Incandenza's DJ, which keeps songs for them.
+	"user-library-modify",
+	"playlist-modify-private",
+	"playlist-modify-public",
 }
 
 var (

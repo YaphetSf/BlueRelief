@@ -29,14 +29,16 @@ Incandenza's `docs/devices.md`; `hub/devices.py` there puts the file here.
 | `GET /v1/library/{playlists,recent}` | the caller's own |
 | `GET /v1/artwork` | AirPlay's current cover |
 | `GET`, `POST`, `DELETE /v1/account`, `POST /v1/account/login` | the caller's Spotify account |
+| `POST /v1/account/token` | the caller's Spotify access token, for Incandenza's DJ; `{"refused"}` names one Spotify turned down |
 
 `BlueReliefClient/` is that wire in Swift, and the only thing that speaks it.
 
 **Accounts.** Anyone who picks BlueRelief in Spotify on the home Wi-Fi has the
 speaker, whatever account they use, and anyone with a device key can play,
-pause, skip and turn it up. Connecting an account in the app is only for that
-person's playlists: `/var/lib/BlueRelief/accounts.json` holds them by device
-key name, and starting something from them plays as that account.
+pause, skip and turn it up. Connecting an account in the app is for that
+person's playlists and for Incandenza's DJ, which plays and keeps songs as them:
+`/var/lib/BlueRelief/accounts.json` holds the accounts by device key name. An
+account connected before a permission was added to `scopes` has to connect again.
 
 **One source at a time.** When AirPlay or Spotify starts playing, the server
 pauses the other.

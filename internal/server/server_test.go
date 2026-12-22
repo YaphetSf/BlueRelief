@@ -423,6 +423,12 @@ func TestAccounts(t *testing.T) {
 	if status, body := r.ask("newcomer", "POST", "/v1/account/login", ""); status != 200 || !strings.Contains(body, `"url":"https://accounts.spotify.com/authorize?`) {
 		t.Errorf("login: %d %s", status, body)
 	}
+	if status, body := r.ask("newcomer", "POST", "/v1/account/token", ""); status != 409 || strings.Contains(body, "access_token") {
+		t.Errorf("token without an account: %d %s", status, body)
+	}
+	if status, body := r.ask("visitor", "POST", "/v1/account/token", ""); status != 200 || body != `{"access_token":"guest-token"}` {
+		t.Errorf("token: %d %s", status, body)
+	}
 	if status, body := r.ask("visitor", "DELETE", "/v1/account", ""); status != 200 || body != `{"account":null}` {
 		t.Errorf("remove: %d %s", status, body)
 	}

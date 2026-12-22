@@ -102,6 +102,7 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 	handle("POST /v1/account/login", s.login)
 	handle("POST /v1/account", s.connect)
 	handle("DELETE /v1/account", s.disconnect)
+	handle("POST /v1/account/token", s.token)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, http.StatusNotFound, map[string]string{"error": "unknown endpoint"})
 	})
@@ -476,6 +477,19 @@ func (s *Server) connect(r *http.Request, caller string) (any, error) {
 func (s *Server) disconnect(_ *http.Request, caller string) (any, error) {
 	s.Library.Forget(caller)
 	return connection{}, s.Accounts.Remove(caller)
+}
+
+// token lends the caller's own access token, good for up to an hour, to Incandenza's DJ.
+// refused is one that Spotify has just turned down.
+func (s *Server) token(r *http.Request, caller string) (any, error) {
+	var held struct {
+		Refused string `json:"refused"`
+	}
+	if err := decode(r, &held); err != nil {
+		return nil, err
+	}
+	token, err := s.Accounts.AccessToken(r.Context(), caller, held.Refused)
+	return map[string]string{"access_token": token}, err
 }
 
 type problem struct {
