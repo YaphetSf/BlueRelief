@@ -46,8 +46,7 @@ go build ./cmd/bluerelief-server
 
 restart_server=0
 restart_airplay_bridge=0
-restart_watchdog=0
-restart_raspotify=0
+restart_spotify=0
 restart_shairport=0
 reload_systemd=0
 
@@ -68,14 +67,13 @@ sync_file() {
 
 echo "Syncing programs..."
 if sync_file bluerelief-server /usr/local/bin/bluerelief-server 0755; then restart_server=1; fi
-# librespot runs spotify-event afresh for each event, so a new one needs no restart.
 for f in bin/*; do
   [ -e "$f" ] || continue
   name=$(basename "$f")
   if sync_file "$f" "/usr/local/bin/$name" 0755; then
     case "$name" in
       airplay-event) restart_airplay_bridge=1 ;;
-      bluerelief-watchdog) restart_watchdog=1 ;;
+      bluerelief-spotify) restart_spotify=1 ;;
     esac
   fi
 done
@@ -89,42 +87,32 @@ for unit in etc/systemd/system/*.service etc/systemd/system/*.timer; do
     case "$name" in
       bluerelief-server.service) restart_server=1 ;;
       bluerelief-airplay-bridge.service) restart_airplay_bridge=1 ;;
-      bluerelief-watchdog.service|bluerelief-watchdog.timer) restart_watchdog=1 ;;
+      bluerelief-spotify.service) restart_spotify=1 ;;
     esac
   fi
 done
 
 echo "Syncing systemd drop-ins..."
-# raspotify.service and shairport-sync.service belong to apt, so their feature
-# switch lives in a drop-in rather than in a unit file we own.
+# shairport-sync.service belongs to apt, so its feature switch lives in a
+# drop-in rather than in a unit file we own.
 for dropin in etc/systemd/system/*.service.d/*.conf; do
   [ -e "$dropin" ] || continue
   rel=${dropin#etc/systemd/system/}
   if sync_file "$dropin" "/etc/systemd/system/$rel" 0644; then
     reload_systemd=1
     case "$rel" in
-      raspotify.service.d/*)      restart_raspotify=1 ;;
       shairport-sync.service.d/*) restart_shairport=1 ;;
     esac
   fi
 done
 
+if sync_file etc/dbus-1/system.d/bluerelief-airplay.conf /etc/dbus-1/system.d/bluerelief-airplay.conf 0644; then
+  sudo systemctl reload dbus
+  restart_shairport=1
+fi
+
 echo "Syncing runtime tmpfiles..."
-raspotify_user=$(systemctl show -p User --value raspotify.service 2>/dev/null || true)
-if [ -z "$raspotify_user" ]; then
-  raspotify_user=root
-fi
-tmpfiles_tmp=$(mktemp)
-{
-  printf 'd /run/BlueRelief 0755 %s %s -\n' "$raspotify_user" "$raspotify_user"
-  printf 'p /run/BlueRelief/airplay-metadata 0666 root root -\n'
-} > "$tmpfiles_tmp"
-if sudo cmp -s "$tmpfiles_tmp" /etc/tmpfiles.d/bluerelief.conf 2>/dev/null; then
-  rm -f "$tmpfiles_tmp"
-else
-  sudo install -D -m 0644 "$tmpfiles_tmp" /etc/tmpfiles.d/bluerelief.conf
-  rm -f "$tmpfiles_tmp"
-fi
+sync_file etc/tmpfiles.d/bluerelief.conf /etc/tmpfiles.d/bluerelief.conf 0644 || true
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/bluerelief.conf
 
 echo "Syncing runtime config..."
@@ -135,35 +123,12 @@ if [ ! -f /etc/BlueRelief/bluerelief.conf ]; then
   sudo install -m 0644 etc/BlueRelief/bluerelief.conf.example /etc/BlueRelief/bluerelief.conf
   echo "  → /etc/BlueRelief/bluerelief.conf (new; set SPOTIFY_CLIENT_ID)"
 fi
-if sudo test -f /etc/raspotify/conf; then
-  raspotify_tmp=$(mktemp)
-  sudo cp /etc/raspotify/conf "$raspotify_tmp"
-  if grep -Eq '^[[:space:]]*#?[[:space:]]*LIBRESPOT_NAME=' "$raspotify_tmp"; then
-    sed -i -E 's|^[[:space:]]*#?[[:space:]]*LIBRESPOT_NAME=.*|LIBRESPOT_NAME="BlueRelief"|' "$raspotify_tmp"
-  else
-    printf '\nLIBRESPOT_NAME="BlueRelief"\n' >> "$raspotify_tmp"
-  fi
-  if grep -Eq '^[[:space:]]*#?[[:space:]]*LIBRESPOT_ONEVENT=' "$raspotify_tmp"; then
-    sed -i -E 's|^[[:space:]]*#?[[:space:]]*LIBRESPOT_ONEVENT=.*|LIBRESPOT_ONEVENT="/usr/local/bin/spotify-event"|' "$raspotify_tmp"
-  else
-    printf 'LIBRESPOT_ONEVENT="/usr/local/bin/spotify-event"\n' >> "$raspotify_tmp"
-  fi
-  # Keep the last sign-in, so a restart or a reboot does not leave the speaker
-  # out of everyone's Spotify until someone at home picks it again.
-  sed -i -E 's|^[[:space:]]*(LIBRESPOT_DISABLE_CREDENTIAL_CACHE=.*)|#\1|' "$raspotify_tmp"
-  if sudo cmp -s "$raspotify_tmp" /etc/raspotify/conf; then
-    rm -f "$raspotify_tmp"
-  else
-    sudo install -m 0644 "$raspotify_tmp" /etc/raspotify/conf
-    rm -f "$raspotify_tmp"
-    restart_raspotify=1
-  fi
-fi
 if sudo test -f /etc/shairport-sync.conf; then
   shairport_tmp=$(mktemp)
   sudo cp /etc/shairport-sync.conf "$shairport_tmp"
   sed -i -E 's|^[[:space:]]*name[[:space:]]*=.*|  name = "BlueRelief AirPlay";|' "$shairport_tmp"
   sed -i -E 's|^[[:space:]]*pipe_name[[:space:]]*=.*|  pipe_name = "/run/BlueRelief/airplay-metadata";|' "$shairport_tmp"
+  sed -i -E 's|^[[:space:]]*output_device[[:space:]]*=.*|  output_device = "pipewire";|' "$shairport_tmp"
   if sudo cmp -s "$shairport_tmp" /etc/shairport-sync.conf; then
     rm -f "$shairport_tmp"
   else
@@ -179,10 +144,12 @@ if [ "$reload_systemd" = 1 ]; then
   sudo systemctl enable \
     bluerelief-server.service \
     bluerelief-airplay-bridge.service \
-    bluerelief-watchdog.timer \
+    bluerelief-spotify.service \
+    bluerelief-spotify-update.timer \
     bluerelief-bootcause.service \
     wifi-regdomain.service
 fi
+sudo systemctl start bluerelief-spotify-update.timer
 # A oneshot that stays active, so this records the current boot on the first
 # deploy and is a no-op on every later one.
 sudo systemctl start bluerelief-bootcause.service
@@ -239,9 +206,9 @@ switch_on() {
   esac
 }
 
-if [ "$restart_raspotify" = 1 ] && switch_on SPOTIFY; then
-  echo "Restarting raspotify"
-  sudo systemctl restart raspotify
+if [ "$restart_spotify" = 1 ] && switch_on SPOTIFY; then
+  echo "Restarting bluerelief-spotify"
+  sudo systemctl restart bluerelief-spotify
 fi
 if [ "$restart_shairport" = 1 ] && switch_on AIRPLAY; then
   echo "Restarting shairport-sync"
@@ -256,17 +223,12 @@ if [ "$restart_airplay_bridge" = 1 ] && switch_on AIRPLAY; then
   echo "Restarting bluerelief-airplay-bridge"
   sudo systemctl restart bluerelief-airplay-bridge
 fi
-if [ "$restart_watchdog" = 1 ] && switch_on WATCHDOG; then
-  echo "Restarting bluerelief-watchdog.timer"
-  sudo systemctl restart bluerelief-watchdog.timer
-fi
 
 echo "Service status:"
-for svc in bluerelief-server raspotify shairport-sync bluerelief-airplay-bridge bluerelief-watchdog.timer; do
+for svc in bluerelief-server bluerelief-spotify shairport-sync bluerelief-airplay-bridge bluerelief-spotify-update.timer; do
   case "$svc" in
-    raspotify)                                key=SPOTIFY ;;
+    bluerelief-spotify)                       key=SPOTIFY ;;
     shairport-sync|bluerelief-airplay-bridge) key=AIRPLAY ;;
-    bluerelief-watchdog.timer)                key=WATCHDOG ;;
     *)                                        key= ;;
   esac
   if [ -n "$key" ] && ! switch_on "$key"; then

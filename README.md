@@ -1,15 +1,17 @@
 # BlueRelief
 
-Music appliance on a Radxa ROCK 4C+. Spotify Connect (raspotify) and AirPlay
-(shairport-sync) both write `/run/BlueRelief/state.json`; `bluerelief-server`
-serves it on `:8085` and controls both. Its one client is
-[Incandenza](../Incandenza): a row on Home and a player page.
+Music appliance on a Radxa ROCK 4C+: Spotify Connect ([Spotify
+Soloist](https://developer.spotify.com/documentation/soloist)) and AirPlay
+(shairport-sync), mixed by PipeWire. `bluerelief-server` on `:8085` shows and
+controls both. Its one client is [Incandenza](../Incandenza): a row on Home and
+a player page.
 
 ```
-raspotify ─ spotify-event ─┐
-                           ├─ state.json ─ bluerelief-server :8085 ─ BlueReliefClient ─ Incandenza
-shairport ─ airplay-event ─┘                 │
-                                             └─ Spotify Web API, shairport-sync's MPRIS bus
+Soloist ── WebSocket, 127.0.0.1:9091 ─────┐
+                                          ├─ bluerelief-server :8085 ─ BlueReliefClient ─ Incandenza
+shairport ─ airplay-event ─ airplay.json ─┘   │
+          └ MPRIS bus ────────────────────────┤
+                                              └─ Spotify Web API (libraries)
 ```
 
 ## API
@@ -30,13 +32,13 @@ Incandenza's `docs/devices.md`; `hub/devices.py` there puts the file here.
 
 `BlueReliefClient/` is that wire in Swift, and the only thing that speaks it.
 
-**Accounts.** Each device key connects its own Spotify account from the app;
-`/var/lib/BlueRelief/accounts.json` holds them by the key's name. Play, pause,
-skip, volume and the rest act as the account that has the speaker
-(`session.user_name`), whoever asks; if nobody connected that one, as the
-caller's. Playlists and starting something are always the caller's.
+**Accounts.** Anyone who picks BlueRelief in Spotify on the home Wi-Fi has the
+speaker, whatever account they use, and anyone with a device key can play,
+pause, skip and turn it up. Connecting an account in the app is only for that
+person's playlists: `/var/lib/BlueRelief/accounts.json` holds them by device
+key name, and starting something from them plays as that account.
 
-**One source at a time.** When AirPlay or Spotify takes the speaker, the server
+**One source at a time.** When AirPlay or Spotify starts playing, the server
 pauses the other.
 
 ## Deploy
@@ -47,13 +49,13 @@ pauses the other.
 
 Pushes the branch, builds on the board, and installs and restarts only what
 changed. Commit first. It will not restart a feature you have switched off, and
-it restarts raspotify, which stops the music, only when its config changed.
+it restarts Spotify, which stops the music, only when its unit or script changed.
 
 ## Tests
 
 ```sh
 go test ./...
-uv run python -m unittest discover -s tests   # the event scripts
+uv run python -m unittest discover -s tests   # airplay-event
 swift test --package-path BlueReliefClient
 ```
 
@@ -70,9 +72,8 @@ ssh BlueRelief 'sudo bluerelief-config AIRPLAY off'   # set + apply
 |---|---|---|
 | `SPOTIFY` | `on` `off` | no Spotify Connect |
 | `AIRPLAY` | `on` `off` | no AirPlay receiver |
-| `WATCHDOG` | `on` `off` | no librespot unwedging probe |
-| `SPOTIFY_CLIENT_ID` | app ID | empty = no accounts, no Spotify control |
-| `SPOTIFY_DEVICE_NAME` | device name | must match `LIBRESPOT_NAME` |
+| `SPOTIFY_CLIENT_ID` | app ID | empty = no accounts, no libraries |
+| `SPOTIFY_DEVICE_NAME` | device name | |
 
 Switches are systemd `ExecCondition=`, so an `off` feature is **skipped** at
 boot — `inactive`, no process, no logs. That is correct, not broken.
@@ -84,7 +85,8 @@ is the only copy — a deploy creates it once from
 ## Check
 
 ```sh
-ssh BlueRelief bluerelief-status        # switches, services, API, state, resets
+ssh BlueRelief bluerelief-status        # switches, services, API, Spotify, resets
+ssh BlueRelief bluerelief-spotify now   # any `soloist ctl` command: status, trace, pause ...
 ssh BlueRelief 'sudo journalctl -u bluerelief-server -n 50'
 ```
 
@@ -105,43 +107,20 @@ state the board was in when it hung twice in silence.
 `bluerelief-status` reports the first four under **hang guards**; if the board
 hangs again, that is the first thing to read.
 
-## Patched librespot
+## Soloist
 
-`/usr/bin/librespot` on the board is a local build, not the one apt installed,
-so `raspotify` is held and a reflash comes back without the fix. The patch is
-`patches/librespot-track-uid.patch` and carries its own unit tests.
+Spotify's own Connect client replaced librespot on 2026-12-22, because Spotify
+refuses some accounts their audio keys in librespot
+([#1649](https://github.com/librespot-org/librespot/issues/1649)): the speaker
+connected and stayed silent.
 
-Spotify's mobile client selects a track with
-`skip_to: {"track_uid": "<uid>", "track_uri": ""}`. Upstream's
-`TryFrom<SkipTo> for PlayingTrack` tests `track_uri` first; the key is present
-but empty, so it resolves `Uri("")`, matches nothing, and falls back to index 0
-— or to a random track when shuffle is on. Every tap on a song in a playlist
-played the wrong one, while the device stayed green in every diagnostic. The
-patch treats an empty string as absent, which lets the `Uid` branch that already
-worked actually get reached.
-
-Rebuild on the board, against the commit raspotify ships:
-
-```sh
-git clone https://github.com/librespot-org/librespot.git ~/librespot-build
-cd ~/librespot-build && git checkout 9c7d75615fc093bdcbdb29adbce3fed38c531852
-git apply /path/to/patches/librespot-track-uid.patch
-cargo build --jobs 4 --profile release --no-default-features \
-  --features "alsa-backend pulseaudio-backend with-avahi rustls-tls-native-roots"
-sudo install -m 755 -o root -g root target/release/librespot /usr/bin/librespot
-sudo apt-mark hold raspotify && sudo systemctl restart raspotify
-```
-
-Those features are raspotify's, not librespot's defaults — the defaults swap in
-rodio and native-tls and drop avahi. About 31 minutes on this board. The stock
-binary is kept at `/var/lib/BlueRelief/librespot.stock`; restoring it and
-`apt-mark unhold raspotify` reverts everything.
-
-Upstream fixed it on `dev` in 53faaca (#1795, 2026-10-16), but no release has it
-yet (newest is v0.8.0, checked 2026-10-30): keep the patch and the raspotify hold
-until raspotify ships a librespot that contains 53faaca.
-The symptom that it is gone: `Failed to resolve index by Some(Uri(""))` in the
-journal on every tap.
+- It needs glibc 2.38 and the board has 2.36, so `bin/bluerelief-spotify` runs it
+  in a Debian 13 folder, `/var/lib/soloist/root`.
+- A build stops working 90 days after Spotify made it.
+  `bluerelief-spotify-update.timer` installs the newest each morning, unless a
+  song is playing.
+- One API key serves everyone. `/var/lib/soloist/data` holds it, the device ID
+  and the last sign-in, which comes back after a restart.
 
 ## One-time setup
 
@@ -152,30 +131,29 @@ under User Management can connect. Then
 
 **Device keys** — `uv run hub/devices.py list` in Incandenza copies the registry here.
 
-**The first sign-in** — pick BlueRelief in Spotify once, on the home Wi-Fi.
-librespot keeps the last account that did (`/var/lib/raspotify`), so restarts
-and reboots come back signed in.
+**Spotify** — on the board, from its checkout, then deploy:
 
-**AirPlay** — additive, runs alongside raspotify:
+```sh
+./scripts/install-soloist.sh
+bin/bluerelief-spotify key     # "Spotify Soloist API Key" in the dashboard, Premium
+```
+
+**AirPlay** — before the first deploy:
 
 ```sh
 ssh BlueRelief
 sudo apt install shairport-sync avahi-daemon dbus
 sudo cp ~/BlueRelief/etc/shairport-sync/bluerelief-airplay.conf.example \
-  /etc/shairport-sync.conf     # check output_device = "plughw:AUDIO,0"
-sudo systemctl enable --now shairport-sync bluerelief-airplay-bridge
+  /etc/shairport-sync.conf
 ```
-
-**Event bridge** — `scripts/install-event-bridge.sh`, only on a freshly flashed
-board. It rewrites `/etc/raspotify/conf` and bounces raspotify.
 
 ## Layout
 
 ```
 cmd/bluerelief-server   the service
-internal/               server · devices (keys) · accounts · spotify · airplay · state
+internal/               server · devices (keys) · accounts · soloist · airplay · spotify (Web API) · state
 BlueReliefClient/       the Swift client Incandenza links
-bin/                    bluerelief-config · -status · -watchdog · -bootcause · spotify-event · airplay-event
+bin/                    bluerelief-config · -status · -spotify · -bootcause · airplay-event
 etc/                    systemd units · bluerelief.conf.example · host tunables
-scripts/                deploy.sh · install-event-bridge.sh
+scripts/                deploy.sh · install-soloist.sh
 ```

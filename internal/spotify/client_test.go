@@ -28,7 +28,7 @@ func client(t *testing.T, answer http.HandlerFunc) (*Client, *tokens) {
 	return NewClientAt(server.URL, held, "BlueRelief"), held
 }
 
-func TestCommandsNameTheSpeaker(t *testing.T) {
+func TestPlayNamesTheSpeaker(t *testing.T) {
 	var asked []string
 	speaker := "old"
 	client, _ := client(t, func(w http.ResponseWriter, r *http.Request) {
@@ -46,23 +46,19 @@ func TestCommandsNameTheSpeaker(t *testing.T) {
 		w.WriteHeader(204)
 	})
 	ctx := context.Background()
-	if err := client.Volume(ctx, "ding", 40); err != nil {
-		t.Fatal(err)
-	}
 	if err := client.Play(ctx, "ding", "spotify:playlist:1", nil); err != nil {
 		t.Fatal(err)
 	}
 	speaker = "new"
-	if err := client.Pause(ctx, "ding"); err != nil {
+	if err := client.Play(ctx, "ding", "", []string{"spotify:track:1"}); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		"GET /me/player/devices ",
-		"PUT /me/player/volume?device_id=old&volume_percent=40 ",
 		`PUT /me/player/play?device_id=old {"context_uri":"spotify:playlist:1"}`,
-		"PUT /me/player/pause?device_id=old ",
+		`PUT /me/player/play?device_id=old {"uris":["spotify:track:1"]}`,
 		"GET /me/player/devices ",
-		"PUT /me/player/pause?device_id=new ",
+		`PUT /me/player/play?device_id=new {"uris":["spotify:track:1"]}`,
 	}
 	if !slices.Equal(asked, want) {
 		t.Fatalf("asked %q", asked)
@@ -73,7 +69,7 @@ func TestAnAccountWithoutTheSpeakerIsToldSo(t *testing.T) {
 	client, _ := client(t, func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"devices": [{"id": "phone", "name": "iPhone"}]}`)
 	})
-	if err := client.Play(context.Background(), "guest", "", nil); !errors.Is(err, ErrNoSpeaker) {
+	if err := client.Play(context.Background(), "guest", "spotify:playlist:1", nil); !errors.Is(err, ErrNoSpeaker) {
 		t.Fatalf("err = %v", err)
 	}
 }

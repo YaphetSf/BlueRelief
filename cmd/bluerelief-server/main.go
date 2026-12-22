@@ -17,6 +17,7 @@ import (
 	"bluerelief/internal/airplay"
 	"bluerelief/internal/devices"
 	"bluerelief/internal/server"
+	"bluerelief/internal/soloist"
 	"bluerelief/internal/spotify"
 )
 
@@ -26,7 +27,8 @@ func main() {
 		log.Fatal(err)
 	}
 	addr := flag.String("addr", ":8085", "HTTP listen address")
-	statePath := flag.String("state", "/run/BlueRelief/state.json", "what the event scripts write")
+	speakerAddr := flag.String("soloist", "127.0.0.1:9091", "Spotify Soloist's WebSocket")
+	airPlayPath := flag.String("airplay", "/run/BlueRelief/airplay.json", "what airplay-event writes")
 	artworkPath := flag.String("artwork", "/run/BlueRelief/airplay-artwork", "the current AirPlay artwork")
 	accountsPath := flag.String("accounts", "/var/lib/BlueRelief/accounts.json", "each device key's Spotify account")
 	registryPath := flag.String("devices", filepath.Join(home, ".config/incandenza/devices.toml"), "Incandenza's device keys")
@@ -46,9 +48,10 @@ func main() {
 	music := &server.Server{
 		Registry:    devices.NewRegistry(*registryPath),
 		Accounts:    store,
-		Spotify:     spotify.NewClient(store, speaker),
+		Speaker:     soloist.Player{Addr: *speakerAddr},
 		AirPlay:     airplay.Player{},
-		StatePath:   *statePath,
+		Library:     spotify.NewClient(store, speaker),
+		AirPlayPath: *airPlayPath,
 		ArtworkPath: *artworkPath,
 	}
 	listener := &http.Server{Addr: *addr, Handler: music.Handler(ctx), ReadHeaderTimeout: 5 * time.Second}

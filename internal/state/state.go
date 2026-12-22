@@ -1,5 +1,5 @@
-// Package state reads /run/BlueRelief/state.json, which spotify-event and
-// airplay-event write under one lock.
+// Package state is what one source does on the speaker. AirPlay's is the file
+// airplay-event writes; Spotify's comes from Soloist.
 package state
 
 import (
@@ -15,7 +15,6 @@ const (
 
 type State struct {
 	Source   Source   `json:"source"`
-	Session  Session  `json:"session"`
 	Playback Playback `json:"playback"`
 	Track    *Track   `json:"track"`
 	Settings Settings `json:"settings"`
@@ -24,12 +23,6 @@ type State struct {
 type Source struct {
 	Kind   string `json:"kind"`
 	Active bool   `json:"active"`
-}
-
-// Session is Spotify's: which account has the speaker, whatever plays on it.
-type Session struct {
-	Connected bool   `json:"connected"`
-	UserName  string `json:"user_name"`
 }
 
 type Playback struct {
@@ -64,14 +57,6 @@ func Load(path string) (State, error) {
 		return State{}, err
 	}
 	return state, nil
-}
-
-// Playing names the source that has the speaker, or "" when none does.
-func (s State) Playing() string {
-	if s.Source.Active && (s.Source.Kind == Spotify || s.Source.Kind == AirPlay) {
-		return s.Source.Kind
-	}
-	return ""
 }
 
 // PositionMS is where the track stands at now, never past its end.

@@ -2,8 +2,8 @@
 # bluerelief-status — one-shot diagnostic for the board.
 #
 # Dumps which features are switched on, service health, whether the API
-# answers, state.json freshness, why the board last reset, and journal tails
-# for any service that isn't active.
+# answers, who Spotify is signed in for, why the board last reset, and journal
+# tails for any service that isn't active.
 #
 # It reads /etc/BlueRelief/bluerelief.conf first, so a feature you switched off
 # on purpose reports as off rather than as a failure. If something here looks
@@ -20,7 +20,7 @@ fail() { printf '  \033[31m✗\033[0m %s\n' "$*"; }
 off()  { printf '  \033[90m·\033[0m %s\n' "$*"; }
 dim()  { printf '    %s\n' "$*"; }
 
-# raspotify runs as root, so an unprivileged reader gets an empty tail from
+# An unprivileged reader gets an empty tail from
 # journalctl rather than an error — "no access" renders as "no errors", which
 # is the worst possible way to be wrong in a diagnostic. Escalate when we can.
 jctl() {
@@ -53,16 +53,15 @@ conf_on() {
 
 switch_for() {
   case "$1" in
-    raspotify)                 echo SPOTIFY ;;
+    bluerelief-spotify)        echo SPOTIFY ;;
     shairport-sync|bluerelief-airplay-bridge) echo AIRPLAY ;;
-    bluerelief-watchdog.timer) echo WATCHDOG ;;
     *) echo "" ;;
   esac
 }
 
 bold "features"
 if [ -f "$CONF" ]; then
-  for key in SPOTIFY AIRPLAY WATCHDOG; do
+  for key in SPOTIFY AIRPLAY; do
     val=$(conf_get "$key")
     [ -n "$val" ] || val="unset→on"
     if conf_on "$key"; then ok "$key=$val"; else off "$key=$val"; fi
@@ -77,8 +76,8 @@ echo
 
 # ── Services ──────────────────────────────────────────────────────────
 bold "services"
-for svc in raspotify shairport-sync bluerelief-server bluerelief-airplay-bridge \
-           bluerelief-watchdog.timer; do
+for svc in bluerelief-spotify shairport-sync bluerelief-server bluerelief-airplay-bridge \
+           bluerelief-spotify-update.timer; do
   key=$(switch_for "$svc")
   if [ -n "$key" ] && ! conf_on "$key"; then
     off "$svc — off ($key=off)"
@@ -115,24 +114,18 @@ else
 fi
 echo
 
-# ── state.json (raspotify → spotify-event → /run/BlueRelief) ──────────────
-bold "playback state"
-state_path=/run/BlueRelief/state.json
-if [ -f "$state_path" ]; then
-  age=$(($(date +%s) - $(stat -c %Y "$state_path" 2>/dev/null || echo 0)))
-  ok "$state_path (updated ${age}s ago)"
-  if command -v jq >/dev/null 2>&1; then
-    jq -r '"    is_playing=\(.playback.is_playing)  status=\(.playback.status)  track=\(.track.name // "—")"' \
-      "$state_path" 2>/dev/null || dim "(unparseable)"
-  else
-    # No jq on Debian-base by default — fall back to crude greps.
-    grep -oE '"(is_playing|status|name)"[^,}]*' "$state_path" | head -4 | sed 's/^/    /'
-  fi
-elif ! conf_on SPOTIFY && ! conf_on AIRPLAY; then
-  off "$state_path missing — both sources are switched off"
+# ── Soloist ───────────────────────────────────────────────────────────
+bold "spotify"
+if ! conf_on SPOTIFY; then
+  off "switched off"
+elif status=$(bluerelief-spotify status 2>&1); then
+  printf '%s\n' "$status" | sed 's/^/  /'
+  # Builds stop working after 90 days; bluerelief-spotify-update.timer replaces them.
+  jctl -u bluerelief-spotify -o cat --no-pager -q 2>/dev/null \
+    | grep -o 'client expires.*' | tail -1 | sed 's/^/    /'
 else
-  fail "$state_path missing — no source has emitted an event yet"
-  dim "check: systemctl status raspotify; ls /run/BlueRelief/"
+  fail "Soloist does not answer"
+  dim "$status"
 fi
 echo
 
@@ -222,18 +215,8 @@ echo
 
 # ── Recent logs for any unhealthy service ─────────────────────────────
 bold "recent logs (only for non-active services)"
-# librespot honours --quiet, and raspotify carries the switch in its own conf.
-# Set, it silences the process completely — including the 400s the Spotify
-# backend returns when a Connect takeover is rejected — so a session that never
-# takes over is indistinguishable from an idle one. Worth a line: it is the
-# difference between "raspotify is fine" and "raspotify cannot tell you".
-if conf_on SPOTIFY && sudo -n grep -Eq '^[[:space:]]*LIBRESPOT_QUIET=' \
-     /etc/raspotify/conf 2>/dev/null; then
-  warn "LIBRESPOT_QUIET is set — raspotify journals nothing, errors included"
-  dim "unmute: comment it out in /etc/raspotify/conf, then restart raspotify"
-fi
 shown=0
-for svc in bluerelief-server bluerelief-airplay-bridge shairport-sync raspotify; do
+for svc in bluerelief-server bluerelief-airplay-bridge shairport-sync bluerelief-spotify; do
   key=$(switch_for "$svc")
   if [ -n "$key" ] && ! conf_on "$key"; then
     continue

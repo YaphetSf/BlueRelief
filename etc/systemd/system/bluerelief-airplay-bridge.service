@@ -1,5 +1,5 @@
 [Unit]
-Description=BlueRelief AirPlay metadata bridge (shairport-sync -> state.json)
+Description=BlueRelief AirPlay metadata bridge (shairport-sync -> airplay.json)
 After=shairport-sync.service
 Wants=shairport-sync.service
 

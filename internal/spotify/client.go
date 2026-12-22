@@ -1,5 +1,5 @@
-// Package spotify is the part of the Spotify Web API BlueRelief uses: the
-// player, always aimed at the speaker, and two library lists.
+// Package spotify is the part of the Spotify Web API BlueRelief uses, as each
+// person's own account: two library lists, and playing from them on the speaker.
 package spotify
 
 import (
@@ -11,17 +11,15 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// ErrNoSpeaker means the account cannot see BlueRelief: another account has
-// it, or librespot has restarted without a sign-in.
+// ErrNoSpeaker means the account cannot see BlueRelief: another one has it.
 var ErrNoSpeaker = errors.New("Choose BlueRelief in Spotify first")
 
-// Refusal is a player command or a read that Spotify answered with a reason.
+// Refusal is a request that Spotify answered with a reason.
 type Refusal struct {
 	Status  int
 	Message string
@@ -67,69 +65,28 @@ func (c *Client) Forget(device string) {
 	delete(c.ids, device)
 }
 
-// Play resumes, or starts a context or a list of tracks when one is given.
+// Play starts a context, or a list of tracks when none is given. It names the
+// speaker, so it never reaches a phone or a Mac the account is playing on
+// instead. Spotify forgets a speaker's ID when it leaves, so a play that finds
+// none looks once more.
 func (c *Client) Play(ctx context.Context, device, playContext string, tracks []string) error {
-	var body any
+	body := map[string]any{"uris": tracks}
 	if playContext != "" {
 		body = map[string]any{"context_uri": playContext}
-	} else if len(tracks) > 0 {
-		body = map[string]any{"uris": tracks}
 	}
-	return c.command(ctx, device, http.MethodPut, "play", nil, body)
-}
-
-func (c *Client) Pause(ctx context.Context, device string) error {
-	return c.command(ctx, device, http.MethodPut, "pause", nil, nil)
-}
-
-func (c *Client) Next(ctx context.Context, device string) error {
-	return c.command(ctx, device, http.MethodPost, "next", nil, nil)
-}
-
-func (c *Client) Previous(ctx context.Context, device string) error {
-	return c.command(ctx, device, http.MethodPost, "previous", nil, nil)
-}
-
-func (c *Client) Seek(ctx context.Context, device string, positionMS int) error {
-	return c.command(ctx, device, http.MethodPut, "seek", url.Values{"position_ms": {strconv.Itoa(positionMS)}}, nil)
-}
-
-func (c *Client) Volume(ctx context.Context, device string, percent int) error {
-	return c.command(ctx, device, http.MethodPut, "volume", url.Values{"volume_percent": {strconv.Itoa(percent)}}, nil)
-}
-
-func (c *Client) Shuffle(ctx context.Context, device string, on bool) error {
-	return c.command(ctx, device, http.MethodPut, "shuffle", url.Values{"state": {strconv.FormatBool(on)}}, nil)
-}
-
-// Repeat takes Spotify's own words: off, context or track.
-func (c *Client) Repeat(ctx context.Context, device, mode string) error {
-	return c.command(ctx, device, http.MethodPut, "repeat", url.Values{"state": {mode}}, nil)
-}
-
-// command names the speaker on every call, so it never reaches a phone or a
-// Mac the account is playing on instead. Spotify forgets a speaker's ID when
-// it leaves, so a command that finds none looks once more.
-func (c *Client) command(ctx context.Context, device, method, action string, query url.Values, body any) error {
+	send := func(id string) error {
+		return c.do(ctx, device, http.MethodPut, "/me/player/play?"+url.Values{"device_id": {id}}.Encode(), body, nil)
+	}
 	id, cached, err := c.find(ctx, device)
 	if err != nil {
 		return err
-	}
-	if query == nil {
-		query = url.Values{}
-	}
-	send := func(id string) error {
-		query.Set("device_id", id)
-		return c.do(ctx, device, method, "/me/player/"+action+"?"+query.Encode(), body, nil)
 	}
 	err = send(id)
 	var refusal *Refusal
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound {
 		return err
 	}
-	c.mu.Lock()
-	delete(c.ids, device)
-	c.mu.Unlock()
+	c.Forget(device)
 	if !cached {
 		return ErrNoSpeaker
 	}

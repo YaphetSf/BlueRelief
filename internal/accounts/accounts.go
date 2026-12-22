@@ -40,7 +40,7 @@ var (
 	ErrLogin        = errors.New("That Spotify sign-in has expired")
 )
 
-// Account is a person on Spotify; ID is the name librespot reports for them.
+// Account is a person on Spotify; ID is their Spotify user name.
 type Account struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -105,21 +105,6 @@ func (s *Store) Of(device string) (Account, bool) {
 	defer s.mu.Unlock()
 	record, connected := s.records[device]
 	return record.Account, connected
-}
-
-// Holder finds a device that connected the account with this Spotify ID.
-func (s *Store) Holder(id string) (device string, account Account, found bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if id == "" {
-		return "", Account{}, false
-	}
-	for device, record := range s.records {
-		if record.ID == id {
-			return device, record.Account, true
-		}
-	}
-	return "", Account{}, false
 }
 
 // Begin starts a sign-in and returns the Spotify page that asks for it.

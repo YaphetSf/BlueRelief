@@ -1,11 +1,6 @@
-// BlueRelief AirPlay baseline for /etc/shairport-sync.conf.
-//
-// Keep raspotify installed and running. This only adds an AirPlay receiver
-// named "BlueRelief AirPlay" that uses the same ALSA/USB DAC path as Raspotify.
-// On this ROCK, the working USB DAC is card id AUDIO:
-//   card 3: AUDIO [USB HIFI AUDIO], device 0: USB Audio
-// Use the card id rather than card number so USB enumeration changes do not
-// move AirPlay to the wrong output.
+// BlueRelief AirPlay baseline for /etc/shairport-sync.conf: an AirPlay receiver
+// named "BlueRelief AirPlay". It plays through ding's PipeWire, as Spotify does,
+// so neither locks the other out of the USB DAC.
 
 general =
 {
@@ -32,5 +27,5 @@ sessioncontrol =
 
 alsa =
 {
-  output_device = "plughw:AUDIO,0";
+  output_device = "pipewire";
 };

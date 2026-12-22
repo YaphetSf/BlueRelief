@@ -15,7 +15,8 @@
 #   - ExecCondition=/usr/local/bin/bluerelief-config check <KEY>  gates the
 #     on/off switches, so a unit whose switch is off is cleanly *skipped* at
 #     boot rather than started and left to crash-loop.
-#   - EnvironmentFile= hands the tuning keys to bluerelief-server.
+#   - EnvironmentFile= hands the tuning keys to bluerelief-server and
+#     bluerelief-spotify.
 #
 # Change it with `bluerelief-config`, which validates the value and reconciles
 # the running units in one step:
@@ -30,25 +31,19 @@
 # Fail-open by design: a missing file, a missing key, or an unparseable value
 # reads as "on". A broken config must never silence the music.
 
-# SPOTIFY=on|off — Spotify Connect via raspotify/librespot.
-#   Gates: raspotify.service
+# SPOTIFY=on|off — Spotify Connect via Spotify Soloist.
+#   Gates: bluerelief-spotify.service
 SPOTIFY=on
 
 # AIRPLAY=on|off — AirPlay receiver ("BlueRelief AirPlay") via shairport-sync.
 #   Gates: shairport-sync.service, bluerelief-airplay-bridge.service
 AIRPLAY=on
 
-# WATCHDOG=on|off — the 2-minute probe that restarts raspotify when librespot
-# goes "alive but wedged". See bin/bluerelief-watchdog.
-#   Gates: bluerelief-watchdog.timer
-WATCHDOG=on
-
 # SPOTIFY_CLIENT_ID — the Spotify app people connect their accounts to (PKCE,
-# no secret). Empty = nobody can connect one, and Spotify cannot be controlled.
+# no secret), for their playlists. Empty = nobody can connect one.
 # At https://developer.spotify.com/dashboard its redirect URI is
 # incandenza-spotify://callback, and User Management lists everyone's email.
 SPOTIFY_CLIENT_ID=
 
-# SPOTIFY_DEVICE_NAME — the speaker's name in Spotify. Must match
-# LIBRESPOT_NAME in /etc/raspotify/conf.
+# SPOTIFY_DEVICE_NAME — the speaker's name in Spotify.
 SPOTIFY_DEVICE_NAME=BlueRelief

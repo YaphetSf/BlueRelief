@@ -21,25 +21,23 @@ set -u
 
 CONF=${BLUERELIEF_CONF:-/etc/BlueRelief/bluerelief.conf}
 
-SWITCHES="SPOTIFY AIRPLAY WATCHDOG"
+SWITCHES="SPOTIFY AIRPLAY"
 TUNABLES="SPOTIFY_CLIENT_ID SPOTIFY_DEVICE_NAME"
 
 # Units each switch gates via ExecCondition.
 units_for() {
     case "$1" in
-        SPOTIFY)  echo "raspotify.service" ;;
+        SPOTIFY)  echo "bluerelief-spotify.service" ;;
         AIRPLAY)  echo "shairport-sync.service bluerelief-airplay-bridge.service" ;;
-        WATCHDOG) echo "bluerelief-watchdog.timer" ;;
         *)        echo "" ;;
     esac
 }
 
 describe() {
     case "$1" in
-        SPOTIFY)             echo "Spotify Connect (raspotify/librespot)" ;;
+        SPOTIFY)             echo "Spotify Connect (Spotify Soloist)" ;;
         AIRPLAY)             echo "AirPlay receiver (shairport-sync + bridge)" ;;
-        WATCHDOG)            echo "2-min probe that unwedges librespot" ;;
-        SPOTIFY_CLIENT_ID)   echo "Spotify app that accounts connect to (empty = no control)" ;;
+        SPOTIFY_CLIENT_ID)   echo "Spotify app that accounts connect to (empty = no libraries)" ;;
         SPOTIFY_DEVICE_NAME) echo "the speaker's name in Spotify" ;;
         *)                   echo "" ;;
     esac
@@ -195,6 +193,9 @@ case "$cmd" in
         maybe_sudo "$key" "$val"
         write_key "$key" "$val"
         apply
+        if [ "$key" = SPOTIFY_DEVICE_NAME ]; then
+            systemctl try-restart bluerelief-spotify.service
+        fi
         show
         ;;
 esac

@@ -83,12 +83,6 @@ func TestSignInRefreshAndRevocation(t *testing.T) {
 	if fake.forms[0].Get("code_verifier") == "" {
 		t.Fatal("no verifier was sent")
 	}
-	if device, account, found := store.Holder("user-1"); !found || device != "phone" || account.Name != "Guest" {
-		t.Fatalf("Holder = %q %+v %v", device, account, found)
-	}
-	if _, _, found := store.Holder(""); found {
-		t.Fatal("nobody holds an unnamed account")
-	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("file = %v, %v", info, err)
 	}

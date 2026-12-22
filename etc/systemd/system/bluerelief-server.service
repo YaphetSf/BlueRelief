@@ -1,5 +1,5 @@
 [Unit]
-Description=BlueRelief music service (state.json, Spotify and AirPlay control for Incandenza)
+Description=BlueRelief music service (Spotify and AirPlay for Incandenza)
 After=network-online.target
 Wants=network-online.target
 

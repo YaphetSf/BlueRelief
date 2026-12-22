@@ -1,14 +1,10 @@
 #!/usr/bin/env python3
-"""shairport-sync's metadata reader: writes what AirPlay plays to BlueRelief's state file.
-
-It leaves `session` alone, which is Spotify's. bluerelief-server pauses the
-source that loses the speaker."""
+"""shairport-sync's metadata reader: writes what AirPlay plays, for bluerelief-server."""
 
 from __future__ import annotations
 
 import argparse
 import base64
-import fcntl
 import hashlib
 import json
 import os
@@ -23,7 +19,7 @@ from typing import Any
 
 
 DEFAULT_STATE_DIR = "/run/BlueRelief"
-DEFAULT_STATE_FILE = "state.json"
+DEFAULT_STATE_FILE = "airplay.json"
 DEFAULT_METADATA_PIPE = "/run/BlueRelief/airplay-metadata"
 DEFAULT_ARTWORK_FILE = "/run/BlueRelief/airplay-artwork"
 DEFAULT_ARTWORK_URL = "/v1/artwork"
@@ -45,48 +41,11 @@ def state_path() -> Path:
     return Path(os.environ.get("BLUERELIEF_STATE_DIR", DEFAULT_STATE_DIR)) / DEFAULT_STATE_FILE
 
 
-def state_lock_path(path: Path) -> Path:
-    explicit = os.environ.get("BLUERELIEF_STATE_LOCK")
-    if explicit:
-        return Path(explicit)
-    return path.with_name(f"{path.name}.lock")
-
-
-def open_state_lock(path: Path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = state_lock_path(path).open("a+", encoding="utf-8")
-    try:
-        os.chmod(handle.name, 0o666)
-    except OSError:
-        pass
-    fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-    return handle
-
-
 def default_state() -> dict[str, Any]:
     return {
-        "schema_version": 1,
         "updated_at": None,
         "last_event": None,
-        "source": {
-            "kind": "idle",
-            "name": "Idle",
-            "active": False,
-            "updated_at": None,
-        },
-        "session": {
-            "connected": False,
-            "user_name": None,
-            "connection_id": None,
-            "connected_at": None,
-            "disconnected_at": None,
-        },
-        "client": {
-            "id": None,
-            "name": None,
-            "brand_name": None,
-            "model_name": None,
-        },
+        "source": {"kind": "airplay", "active": False},
         "playback": {
             "status": "disconnected",
             "is_playing": False,
@@ -95,18 +54,7 @@ def default_state() -> dict[str, Any]:
             "position_updated_at": None,
         },
         "track": None,
-        "settings": {
-            "volume_raw": None,
-            "volume_percent": None,
-            "shuffle": None,
-            "repeat": None,
-            "auto_play": None,
-            "filter_explicit_content": None,
-        },
-        "sink": {
-            "status": None,
-            "updated_at": None,
-        },
+        "settings": {"volume_percent": None},
     }
 
 
@@ -319,63 +267,15 @@ def clamp(value: int, min_value: int, max_value: int) -> int:
     return max(min_value, min(max_value, value))
 
 
-def set_airplay_source(state: dict[str, Any], timestamp: str, active: bool = True) -> None:
-    state["source"] = {
-        "kind": "airplay",
-        "name": "AirPlay",
-        "active": active,
-        "updated_at": timestamp,
-    }
-
-
-def set_idle_source(state: dict[str, Any], timestamp: str) -> None:
-    state["source"] = {
-        "kind": "idle",
-        "name": "Idle",
-        "active": False,
-        "updated_at": timestamp,
-    }
-
-
-def active_source_kind(state: dict[str, Any]) -> str | None:
-    source = state.get("source")
-    if isinstance(source, dict):
-        kind = str(source.get("kind") or "").strip().lower()
-        if kind and kind != "idle" and source.get("active", True):
-            return kind
-
-    return None
-
-
-def airplay_claims_source(item: dict[str, Any]) -> bool:
-    return item["type"] == "ssnc" and item["code"] in {"pbeg", "abeg", "prsm", "pres"}
-
-
-def should_accept_airplay_item(state: dict[str, Any], item: dict[str, Any]) -> bool:
-    current = active_source_kind(state)
-    return airplay_claims_source(item) or current in {None, "airplay"}
-
-
-def reset_playback_for_source_switch(state: dict[str, Any]) -> None:
-    state["track"] = None
-    state["playback"].update(
-        {
-            "track_id": None,
-            "position_ms": None,
-            "position_updated_at": None,
-        }
-    )
-
-
 def mark_connected(state: dict[str, Any]) -> None:
     playback = state["playback"]
     if playback.get("status") in {"", None, "disconnected"}:
         playback["status"] = "connected"
 
 
-def mark_disconnected(state: dict[str, Any], timestamp: str, status: str) -> None:
+def mark_disconnected(state: dict[str, Any], status: str) -> None:
     state["playback"].update({"status": status, "is_playing": False})
-    set_airplay_source(state, timestamp, active=False)
+    state["source"]["active"] = False
 
 
 def track_key(track: dict[str, Any]) -> str:
@@ -433,19 +333,13 @@ def apply_item(
     timestamp: str,
     artwork_path: Path,
     artwork_base_url: str,
-) -> bool | None:
-    """Whether the session ended with this item, or None when it changes nothing."""
-    if not should_accept_airplay_item(state, item):
-        return None
-
-    previous_source = active_source_kind(state)
+) -> bool:
+    """Whether the session ended with this item."""
     code = item["code"]
     data = item["data"]
     idle_pending = False
 
-    if previous_source not in {None, "airplay"}:
-        reset_playback_for_source_switch(state)
-    set_airplay_source(state, timestamp)
+    state["source"]["active"] = True
     mark_connected(state)
 
     if item["type"] == "core":
@@ -469,10 +363,10 @@ def apply_item(
             if state["playback"].get("position_ms") is not None:
                 state["playback"]["position_updated_at"] = timestamp
         elif code in {"pend", "aend"}:
-            mark_disconnected(state, timestamp, "stopped")
+            mark_disconnected(state, "stopped")
             idle_pending = True
         elif code == "disc":
-            mark_disconnected(state, timestamp, "disconnected")
+            mark_disconnected(state, "disconnected")
             state["track"] = None
             idle_pending = True
         elif code == "prgr":
@@ -482,9 +376,7 @@ def apply_item(
                 state["playback"]["position_ms"] = position_ms
                 state["playback"]["position_updated_at"] = timestamp
         elif code == "pvol":
-            percent = decode_volume_percent(data)
-            state["settings"]["volume_percent"] = percent
-            state["settings"]["volume_raw"] = None
+            state["settings"]["volume_percent"] = decode_volume_percent(data)
         elif code == "PICT" and data:
             write_bytes_atomic(artwork_path, data)
             update_track(state, covers=[artwork_url(artwork_base_url, data)])
@@ -498,33 +390,8 @@ def apply_item(
     return idle_pending
 
 
-def write_idle(path: Path, timestamp: str) -> None:
-    with open_state_lock(path):
-        state = read_state(path)
-        if state.get("source", {}).get("kind") != "airplay":
-            return
-        state.update(
-            {
-                "updated_at": timestamp,
-                "last_event": {
-                    "name": "airplay:idle",
-                    "received_at": timestamp,
-                    "fields": {},
-                },
-                "track": None,
-            }
-        )
-        state["playback"].update(
-            {
-                "status": "disconnected",
-                "is_playing": False,
-                "track_id": None,
-                "position_ms": None,
-                "position_updated_at": None,
-            }
-        )
-        set_idle_source(state, timestamp)
-        write_state(path, state)
+def write_idle(path: Path) -> None:
+    write_state(path, default_state() | {"updated_at": now_iso()})
 
 
 def apply_and_write(
@@ -536,13 +403,9 @@ def apply_and_write(
     item = parse_item(raw_item)
     if item is None:
         return False
-    timestamp = now_iso()
-    with open_state_lock(path):
-        state = read_state(path)
-        idle_pending = apply_item(state, item, timestamp, artwork_path, artwork_base_url)
-        if idle_pending is None:
-            return False
-        write_state(path, state)
+    state = read_state(path)
+    idle_pending = apply_item(state, item, now_iso(), artwork_path, artwork_base_url)
+    write_state(path, state)
     return idle_pending
 
 
@@ -577,7 +440,7 @@ def run(args: argparse.Namespace) -> int:
                 else:
                     ready, _, _ = select.select([handle], [], [], timeout)
                     if not ready:
-                        write_idle(path, now_iso())
+                        write_idle(path)
                         idle_at = None
                         continue
                     line = handle.readline()
@@ -586,7 +449,7 @@ def run(args: argparse.Namespace) -> int:
                             remaining = idle_at - time.monotonic()
                             if remaining > 0:
                                 time.sleep(remaining)
-                            write_idle(path, now_iso())
+                            write_idle(path)
                             idle_at = None
                         break
 

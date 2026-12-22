@@ -47,23 +47,9 @@ func replace(text, value string) string {
 	return text
 }
 
-func TestPlayingNamesTheActiveSource(t *testing.T) {
-	for text, want := range map[string]string{
-		`{}`: "",
-		`{"source": {"kind": "idle", "active": false}}`:    "",
-		`{"source": {"kind": "airplay", "active": false}}`: "",
-		`{"source": {"kind": "airplay", "active": true}}`:  AirPlay,
-		`{"source": {"kind": "spotify", "active": true}}`:  Spotify,
-	} {
-		if got := load(t, text).Playing(); got != want {
-			t.Errorf("%s: %q, want %q", text, got, want)
-		}
-	}
-}
-
 func TestNullsAndMissingFileLoad(t *testing.T) {
 	state := load(t, `{"playback": {"position_ms": null, "position_updated_at": null}, "track": null,
-		"settings": {"repeat": null, "shuffle": null, "volume_percent": null}, "session": {"user_name": null}}`)
+		"settings": {"repeat": null, "shuffle": null, "volume_percent": null}}`)
 	if state.PositionMS(time.Now()) != 0 || state.Track != nil || state.Settings.Repeat != nil {
 		t.Fatalf("state = %+v", state)
 	}

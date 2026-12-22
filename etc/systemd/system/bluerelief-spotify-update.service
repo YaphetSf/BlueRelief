@@ -1,0 +1,9 @@
+[Unit]
+Description=Install Spotify's newest Soloist build
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ding
+ExecStart=/usr/local/bin/bluerelief-spotify update

@@ -1,0 +1,19 @@
+[Unit]
+Description=BlueRelief in Spotify Connect (Spotify Soloist)
+# It plays through ding's PipeWire, which the lingering user@1001 starts at boot.
+After=network-online.target user@1001.service
+Wants=network-online.target user@1001.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=ding
+# Key read here: SPOTIFY_DEVICE_NAME.
+EnvironmentFile=-/etc/BlueRelief/bluerelief.conf
+ExecCondition=/usr/local/bin/bluerelief-config check SPOTIFY
+ExecStart=/usr/local/bin/bluerelief-spotify run
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
