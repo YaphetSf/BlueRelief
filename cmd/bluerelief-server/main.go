@@ -27,7 +27,7 @@ func main() {
 		log.Fatal(err)
 	}
 	addr := flag.String("addr", ":8085", "HTTP listen address")
-	speakerAddr := flag.String("soloist", "127.0.0.1:9091", "Spotify Soloist's WebSocket")
+	speakerAddr := flag.String("soloist", "127.0.0.1:9092", "Spotify Soloist's WebSocket")
 	airPlayPath := flag.String("airplay", "/run/BlueRelief/airplay.json", "what airplay-event writes")
 	artworkPath := flag.String("artwork", "/run/BlueRelief/airplay-artwork", "the current AirPlay artwork")
 	accountsPath := flag.String("accounts", "/var/lib/BlueRelief/accounts.json", "each device key's Spotify account")

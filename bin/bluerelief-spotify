@@ -19,7 +19,7 @@ set -eu
 base=/var/lib/soloist
 url=https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
 # bluerelief-server's -soloist flag names the same address.
-socket=127.0.0.1:9091
+socket=127.0.0.1:9092
 
 # soloist <folder with the program> <arguments>
 soloist() {

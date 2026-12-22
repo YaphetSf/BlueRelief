@@ -7,7 +7,7 @@ controls both. Its one client is [Incandenza](../Incandenza): a row on Home and
 a player page.
 
 ```
-Soloist ── WebSocket, 127.0.0.1:9091 ─────┐
+Soloist ── WebSocket, 127.0.0.1:9092 ─────┐
                                           ├─ bluerelief-server :8085 ─ BlueReliefClient ─ Incandenza
 shairport ─ airplay-event ─ airplay.json ─┘   │
           └ MPRIS bus ────────────────────────┤
