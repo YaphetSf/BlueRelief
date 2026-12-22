@@ -44,6 +44,9 @@ git checkout -B "$branch" "origin/$branch"
 echo "Building bluerelief-server..."
 go build ./cmd/bluerelief-server
 
+people=$(sed -n 's/^[[:space:]]*SPOTIFY_PEOPLE[[:space:]]*=[[:space:]]*//p' /etc/BlueRelief/bluerelief.conf 2>/dev/null | tail -1)
+speakers=$(for person in $people; do echo "bluerelief-spotify@$person.service"; done)
+
 restart_server=0
 restart_airplay_bridge=0
 restart_spotify=0
@@ -87,7 +90,7 @@ for unit in etc/systemd/system/*.service etc/systemd/system/*.timer; do
     case "$name" in
       bluerelief-server.service) restart_server=1 ;;
       bluerelief-airplay-bridge.service) restart_airplay_bridge=1 ;;
-      bluerelief-spotify.service) restart_spotify=1 ;;
+      bluerelief-spotify@.service) restart_spotify=1 ;;
     esac
   fi
 done
@@ -141,10 +144,10 @@ fi
 if [ "$reload_systemd" = 1 ]; then
   echo "systemctl daemon-reload"
   sudo systemctl daemon-reload
-  sudo systemctl enable \
+  # shellcheck disable=SC2086
+  sudo systemctl enable $speakers \
     bluerelief-server.service \
     bluerelief-airplay-bridge.service \
-    bluerelief-spotify.service \
     bluerelief-spotify-update.timer \
     bluerelief-bootcause.service \
     wifi-regdomain.service
@@ -206,9 +209,10 @@ switch_on() {
   esac
 }
 
-if [ "$restart_spotify" = 1 ] && switch_on SPOTIFY; then
-  echo "Restarting bluerelief-spotify"
-  sudo systemctl restart bluerelief-spotify
+if [ "$restart_spotify" = 1 ] && [ -n "$speakers" ] && switch_on SPOTIFY; then
+  echo "Restarting" $speakers
+  # shellcheck disable=SC2086
+  sudo systemctl restart $speakers
 fi
 if [ "$restart_shairport" = 1 ] && switch_on AIRPLAY; then
   echo "Restarting shairport-sync"
@@ -225,17 +229,17 @@ if [ "$restart_airplay_bridge" = 1 ] && switch_on AIRPLAY; then
 fi
 
 echo "Service status:"
-for svc in bluerelief-server bluerelief-spotify shairport-sync bluerelief-airplay-bridge bluerelief-spotify-update.timer; do
+for svc in bluerelief-server $speakers shairport-sync bluerelief-airplay-bridge bluerelief-spotify-update.timer; do
   case "$svc" in
-    bluerelief-spotify)                       key=SPOTIFY ;;
+    bluerelief-spotify@*)                     key=SPOTIFY ;;
     shairport-sync|bluerelief-airplay-bridge) key=AIRPLAY ;;
     *)                                        key= ;;
   esac
   if [ -n "$key" ] && ! switch_on "$key"; then
-    printf "  %-24s off (%s=off)\n" "$svc" "$key"
+    printf "  %-34s off (%s=off)\n" "$svc" "$key"
     continue
   fi
   state=$(systemctl is-active "$svc" 2>/dev/null || true)
-  printf "  %-24s %s\n" "$svc" "$state"
+  printf "  %-34s %s\n" "$svc" "$state"
 done
 REMOTE

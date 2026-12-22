@@ -5,11 +5,11 @@ import Testing
 /// The bodies here are the ones internal/server's tests hold the server to.
 @Suite struct ContractTests {
     private static let playing = """
-        {"source":"spotify","is_playing":true,"position_ms":30000,"volume":72,"shuffle":true,"repeat":"context",\
+        {"source":"spotify","person":"ding","ready":false,"is_playing":true,"position_ms":30000,"volume":72,"shuffle":true,"repeat":"context",\
         "track":{"id":"t1","title":"Song","artists":["A"],"album":"Album","duration_ms":60000,"artwork":"https://art"}}
         """
     private static let airplay = """
-        {"source":"airplay","is_playing":true,"position_ms":0,"volume":50,"shuffle":false,"repeat":"off",\
+        {"source":"airplay","ready":false,"is_playing":true,"position_ms":0,"volume":50,"shuffle":false,"repeat":"off",\
         "track":{"id":"airplay:1","title":"Cast","artists":[],"artwork":"/v1/artwork?rev=1"}}
         """
 
@@ -26,6 +26,7 @@ import Testing
 
     @Test func playerDecodes() throws {
         var player = try JSONDecoder().decode(Player.self, from: Data(Self.playing.utf8))
+        #expect(player.person == "ding" && !player.isReady)
         #expect(player.source == .spotify && player.volume == 72 && player.shuffle && player.repeat == .context)
         #expect(player.track?.duration == 60 && player.track?.artwork == URL(string: "https://art"))
         #expect(abs(player.position(at: .now.addingTimeInterval(10)) - 40) < 1)
@@ -36,7 +37,7 @@ import Testing
         #expect(player.position(at: .now) == 5)
 
         let idle = try JSONDecoder().decode(
-            Player.self, from: Data(#"{"is_playing":false,"position_ms":0,"shuffle":false,"repeat":"off"}"#.utf8))
+            Player.self, from: Data(#"{"ready":false,"is_playing":false,"position_ms":0,"shuffle":false,"repeat":"off"}"#.utf8))
         #expect(idle.source == nil && idle.track == nil && idle.volume == nil)
     }
 
@@ -69,6 +70,7 @@ import Testing
     @Test func libraryAndAccountDecode() async throws {
         let (client, _) = client { request, _ in
             switch (request.httpMethod!, request.url!.path()) {
+            case ("POST", "/v1/speaker"): (200, #"{"choose":true}"#)
             case (_, "/v1/library/playlists"): (200, #"{"playlists":[{"uri":"p","name":"P","artwork":"https://a","tracks":2}]}"#)
             case (_, "/v1/library/recent"): (200, #"{"tracks":[{"uri":"t","name":"T","artists":["A"]}]}"#)
             case ("POST", "/v1/account/login"): (200, #"{"url":"https://accounts.spotify.com/authorize?a=b"}"#)
@@ -76,6 +78,7 @@ import Testing
             default: (200, #"{"account":null}"#)
             }
         }
+        #expect(try await !client.claimSpeaker())
         #expect(try await client.playlists().first?.tracks == 2)
         #expect(try await client.recent().first?.artists == ["A"])
         #expect(try await client.account() == nil)

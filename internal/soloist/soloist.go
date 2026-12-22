@@ -1,6 +1,5 @@
-// Package soloist follows and controls Spotify Soloist, the speaker's Spotify
-// Connect client, over its local WebSocket. It answers for whichever account
-// has the speaker, so it needs nobody's sign-in.
+// Package soloist follows and controls Spotify Soloist, one person's Spotify
+// Connect client on the speaker, over its local WebSocket.
 package soloist
 
 import (
@@ -8,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 	"bluerelief/internal/state"
 )
 
-// ErrSignedOut means nobody has picked BlueRelief in Spotify since its sign-in was lost.
+// ErrSignedOut means its person has not picked BlueRelief in Spotify yet, or its sign-in was lost.
 var ErrSignedOut = errors.New("Choose BlueRelief in Spotify first")
 
 // ErrDown means Soloist itself does not answer.
@@ -25,17 +27,26 @@ var ErrDown = errors.New("Spotify is not running on BlueRelief")
 
 const (
 	retry        = 2 * time.Second
+	startLimit   = 1500 * time.Millisecond
 	commandLimit = 5 * time.Second
 	messageLimit = 1 << 20
 )
 
 type Player struct {
-	// Addr is Soloist's --ws address.
-	Addr string
+	// Data is Soloist's --data-dir, where it writes the address of its WebSocket.
+	Data string
 }
 
 func (p Player) dial(ctx context.Context) (*websocket.Conn, error) {
-	conn, _, err := websocket.Dial(ctx, "ws://"+p.Addr, nil)
+	var addr [2]string
+	for i, name := range []string{"ws.addr", "ws.port"} {
+		text, err := os.ReadFile(filepath.Join(p.Data, name))
+		if err != nil {
+			return nil, err
+		}
+		addr[i] = strings.TrimSpace(string(text))
+	}
+	conn, _, err := websocket.Dial(ctx, "ws://"+net.JoinHostPort(addr[0], addr[1]), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -85,6 +96,60 @@ func (p Player) listen(ctx context.Context, report func(state.State)) error {
 			report(now.state())
 		}
 	}
+}
+
+// Claim makes the speaker what their Spotify plays on, and has it play. A song
+// that is on elsewhere comes along; where there is nothing to play, it stays quiet.
+func (p Player) Claim(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, commandLimit)
+	defer cancel()
+	conn, err := p.dial(ctx)
+	if err != nil {
+		return ErrDown
+	}
+	defer conn.CloseNow()
+	heard := make(chan reply)
+	go func() {
+		defer close(heard)
+		for {
+			var next reply
+			if wsjson.Read(ctx, conn, &next) != nil {
+				return
+			}
+			select {
+			case heard <- next:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	var now event
+	for _, asked := range []string{"activate", "play"} {
+		if err := wsjson.Write(ctx, conn, command{Type: "command", Command: asked}); err != nil {
+			return ErrDown
+		}
+		for limit := time.After(startLimit); limit != nil; {
+			select {
+			case next, open := <-heard:
+				if !open {
+					return ErrDown
+				}
+				if next.Type == "error" {
+					if asked == "play" {
+						return nil
+					}
+					return refusal(next.Message)
+				}
+				now.add(next.event)
+				if on := now.state(); on.Source.Active && on.Playback.IsPlaying {
+					return nil
+				}
+			case <-limit:
+				limit = nil
+			}
+		}
+	}
+	return nil
 }
 
 func (p Player) Play(ctx context.Context) error  { return p.command(ctx, command{Command: "play"}) }
@@ -149,23 +214,32 @@ func (p Player) command(ctx context.Context, commands ...command) error {
 
 func answer(ctx context.Context, conn *websocket.Conn, asked string) error {
 	for {
-		var reply struct {
-			Type    string `json:"type"`
-			Command string `json:"command"`
-			Message string `json:"message"`
-		}
-		if err := wsjson.Read(ctx, conn, &reply); err != nil {
+		var next reply
+		if err := wsjson.Read(ctx, conn, &next); err != nil {
 			return fmt.Errorf("Spotify did not answer %s", asked)
 		}
 		switch {
-		case reply.Type == "command_result" && reply.Command == asked:
+		case next.Type == "command_result" && next.Command == asked:
 			return nil
-		case reply.Type == "error" && strings.Contains(reply.Message, "requires authentication"):
-			return ErrSignedOut
-		case reply.Type == "error":
-			return fmt.Errorf("Spotify: %s", reply.Message)
+		case next.Type == "error":
+			return refusal(next.Message)
 		}
 	}
+}
+
+func refusal(message string) error {
+	if strings.Contains(message, "requires authentication") {
+		return ErrSignedOut
+	}
+	return fmt.Errorf("Spotify: %s", message)
+}
+
+// reply is whatever Soloist sends: an answer to a command, or an event.
+type reply struct {
+	event
+	Type    string `json:"type"`
+	Command string `json:"command"`
+	Message string `json:"message"`
 }
 
 // event is any of Soloist's: each carries the fields that changed, and
@@ -235,8 +309,9 @@ func take[T any](held **T, next *T) bool {
 
 func (e event) state() state.State {
 	now := state.State{Source: state.Source{
-		Kind:   state.Spotify,
-		Active: is(e.LoggedIn) && is(e.IsActive),
+		Kind:     state.Spotify,
+		Active:   is(e.LoggedIn) && is(e.IsActive),
+		SignedIn: is(e.LoggedIn),
 	}}
 	if e.Status != nil {
 		// Between two tracks Soloist buffers; the music has not stopped.

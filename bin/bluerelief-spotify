@@ -1,47 +1,67 @@
 #!/bin/sh
-# bluerelief-spotify — the speaker's Spotify Connect client, Spotify's own Soloist.
+# bluerelief-spotify — the speaker's Spotify Connect clients, Spotify's own Soloist.
 #
-#   bluerelief-spotify key       save its API key (asks for it, input hidden)
-#   bluerelief-spotify update    install Spotify's newest build
-#   bluerelief-spotify run       what bluerelief-spotify.service runs
-#   bluerelief-spotify status    and every other `soloist ctl` command: now, trace, pause ...
+#   bluerelief-spotify key               save its API key (asks for it, input hidden)
+#   bluerelief-spotify update            install Spotify's newest build
+#   bluerelief-spotify run <person>      what bluerelief-spotify@<person>.service runs
+#   bluerelief-spotify <person> status   and every other `soloist ctl` command: now, trace, pause ...
 #
-# Soloist needs a newer glibc than the board's Debian 12 has, so it runs in a
-# Debian 13 folder of its own. scripts/install-soloist.sh makes that once.
+# Soloist holds one sign-in, so everyone in SPOTIFY_PEOPLE has one of their own,
+# all of them called BlueRelief and signed in for good.
 #
-#   /var/lib/soloist/root   Debian 13
-#                   /bin    Soloist
-#                   /data   API key, device ID, the last sign-in
-#                   /cache
+# It needs a newer glibc than the board's Debian 12 has, so it runs in a
+# Debian 13 folder. scripts/install-soloist.sh makes that once.
+#
+#   /var/lib/soloist/root              Debian 13
+#                   /bin               Soloist
+#                   /credentials       the API key, which only opens with the
+#                   /device_id         device ID it was saved under
+#                   /people/<person>   sign-in and cache
 
 set -eu
 
 base=/var/lib/soloist
 url=https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
-# bluerelief-server's -soloist flag names the same address.
-socket=127.0.0.1:9092
 
-# soloist <folder with the program> <arguments>
+# soloist <folder with the program> <person, or ""> <arguments>
 soloist() {
   program=$1
-  shift
+  home=$base/people/$2
   audio=/run/user/$(id -u)
+  if [ -n "$2" ]; then
+    mkdir -p "$home/data/credentials" "$home/cache"
+    set -- "$@" --data-dir /data
+  else
+    home=$(mktemp -d)
+    mkdir "$home/data" "$home/cache"
+  fi
+  shift 2
   bwrap --ro-bind "$base/root" / --dev /dev --proc /proc --tmpfs /tmp \
     --ro-bind /etc/resolv.conf /etc/resolv.conf \
     --ro-bind /etc/passwd /etc/passwd \
     --ro-bind /etc/machine-id /etc/machine-id \
-    --ro-bind "$program" /opt/soloist --bind "$base/data" /data --bind "$base/cache" /cache \
+    --ro-bind "$program" /opt/soloist --bind "$home/data" /data --bind "$home/cache" /cache \
+    --bind "$base/credentials" /data/credentials --ro-bind "$base/device_id" /data/.device_id \
     --tmpfs /run --perms 0700 --dir /run/audio \
     --bind "$audio/pipewire-0" /run/audio/pipewire-0 --bind "$audio/pulse" /run/audio/pulse \
     --clearenv --setenv PATH /usr/bin:/bin --setenv HOME /data --setenv LANG C.UTF-8 \
     --setenv XDG_RUNTIME_DIR /run/audio \
     --die-with-parent /opt/soloist/soloist "$@"
+  if [ "${home#"$base"}" = "$home" ]; then
+    rm -rf "$home"
+  fi
 }
 
-ctl() { soloist "$base/bin" ctl "$@" --data-dir /data; }
+ctl() {
+  person=$1
+  shift
+  soloist "$base/bin" "$person" ctl "$@"
+}
+
+everyone() { ls "$base/people"; }
 
 # Builds stop working 90 days after Spotify makes them. Restarting takes a few
-# seconds and keeps the sign-in, but would cut off a song.
+# seconds and keeps the sign-ins, but would cut off a song.
 update() {
   new=$(mktemp -d "$base/new.XXXXXX")
   trap 'rm -rf "$new"' EXIT
@@ -52,26 +72,37 @@ update() {
     return
   fi
   tar -xzf "$new/soloist.tar.gz" -C "$new/bin"
-  soloist "$new/bin" --version
-  if ctl now 2>/dev/null | grep -qE '^ *(playing|buffering)'; then
-    echo "a song is playing; not installed this time"
-    return
-  fi
+  soloist "$new/bin" "" --version
+  for person in $(everyone); do
+    if ctl "$person" now 2>/dev/null | grep -qE '^ *(playing|buffering)'; then
+      echo "a song is playing; not installed this time"
+      return
+    fi
+  done
   rm -rf "$base/bin"
   mv "$new/bin" "$base/bin"
   mv "$new/etag" "$base/etag"
-  # systemd starts it again, as the new build.
-  if [ -f "$base/data/soloist.pid" ]; then
-    kill "$(cat "$base/data/soloist.pid")"
-  fi
+  # systemd starts them again, as the new build.
+  for person in $(everyone); do
+    if [ -f "$base/people/$person/data/soloist.pid" ]; then
+      kill "$(cat "$base/people/$person/data/soloist.pid")"
+    fi
+  done
 }
 
-case "${1:-status}" in
-  key) soloist "$base/bin" setup-api-key --data-dir /data ;;
+case "${1:-}" in
+  key) soloist "$base/bin" "" setup-api-key --data-dir /data ;;
   update) update ;;
   run)
-    soloist "$base/bin" --device-name "${SPOTIFY_DEVICE_NAME:-BlueRelief}" --data-dir /data --cache-dir /cache \
-      --cache-size 1024 --ws "$socket" --volume-normalization normal
+    # bluerelief-server finds the port in the data folder.
+    soloist "$base/bin" "$2" --device-name "${SPOTIFY_DEVICE_NAME:-BlueRelief}" --cache-dir /cache \
+      --cache-size 1024 --ws 127.0.0.1:0 --volume-normalization normal
     ;;
-  *) ctl "${@:-status}" ;;
+  "")
+    for person in $(everyone); do
+      echo "$person"
+      ctl "$person" status || true
+    done
+    ;;
+  *) ctl "$@" ;;
 esac

@@ -53,7 +53,7 @@ conf_on() {
 
 switch_for() {
   case "$1" in
-    bluerelief-spotify)        echo SPOTIFY ;;
+    bluerelief-spotify@*)      echo SPOTIFY ;;
     shairport-sync|bluerelief-airplay-bridge) echo AIRPLAY ;;
     *) echo "" ;;
   esac
@@ -76,7 +76,9 @@ echo
 
 # ── Services ──────────────────────────────────────────────────────────
 bold "services"
-for svc in bluerelief-spotify shairport-sync bluerelief-server bluerelief-airplay-bridge \
+speakers=$(for person in $(conf_get SPOTIFY_PEOPLE); do echo "bluerelief-spotify@$person"; done)
+# shellcheck disable=SC2086
+for svc in $speakers shairport-sync bluerelief-server bluerelief-airplay-bridge \
            bluerelief-spotify-update.timer; do
   key=$(switch_for "$svc")
   if [ -n "$key" ] && ! conf_on "$key"; then
@@ -118,10 +120,10 @@ echo
 bold "spotify"
 if ! conf_on SPOTIFY; then
   off "switched off"
-elif status=$(bluerelief-spotify status 2>&1); then
+elif status=$(bluerelief-spotify 2>&1); then
   printf '%s\n' "$status" | sed 's/^/  /'
   # Builds stop working after 90 days; bluerelief-spotify-update.timer replaces them.
-  jctl -u bluerelief-spotify -o cat --no-pager -q 2>/dev/null \
+  jctl -u 'bluerelief-spotify@*' -o cat --no-pager -q 2>/dev/null \
     | grep -o 'client expires.*' | tail -1 | sed 's/^/    /'
 else
   fail "Soloist does not answer"
@@ -216,7 +218,8 @@ echo
 # ── Recent logs for any unhealthy service ─────────────────────────────
 bold "recent logs (only for non-active services)"
 shown=0
-for svc in bluerelief-server bluerelief-airplay-bridge shairport-sync bluerelief-spotify; do
+# shellcheck disable=SC2086
+for svc in bluerelief-server bluerelief-airplay-bridge shairport-sync $speakers; do
   key=$(switch_for "$svc")
   if [ -n "$key" ] && ! conf_on "$key"; then
     continue

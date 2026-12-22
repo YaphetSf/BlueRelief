@@ -27,6 +27,8 @@ const (
 	pingInterval = 15 * time.Second
 	bodyLimit    = 64 << 10
 	artworkPath  = "/v1/artwork"
+	// How long someone has to pick BlueRelief in Spotify once they are asked to.
+	choosing = 10 * time.Minute
 )
 
 // Transport is what both sources can do.
@@ -38,9 +40,11 @@ type Transport interface {
 	Volume(ctx context.Context, percent int) error
 }
 
-// Speaker is Spotify on the speaker, for whichever account has it.
+// Speaker is one person's Spotify on the speaker.
 type Speaker interface {
 	Transport
+	// Claim makes the speaker what their Spotify plays on, and has it play.
+	Claim(ctx context.Context) error
 	Seek(ctx context.Context, positionMS int) error
 	Shuffle(ctx context.Context, on bool) error
 	Repeat(ctx context.Context, mode string) error
@@ -51,17 +55,25 @@ type Speaker interface {
 type Server struct {
 	Registry *devices.Registry
 	Accounts *accounts.Store
-	Speaker  Speaker
-	AirPlay  Transport
+	// Speakers is everyone's own Spotify on the speaker, by device key name.
+	Speakers map[string]Speaker
+	// Reveal lets the phones on the network find a person's speaker, so that it
+	// can be picked and signed in, or hides it again.
+	Reveal  func(ctx context.Context, person string, on bool) error
+	AirPlay Transport
 	// Library is each person's own Spotify, and starts what they pick from it.
 	Library *spotify.Client
 	// AirPlayPath and ArtworkPath are what airplay-event writes.
 	AirPlayPath string
 	ArtworkPath string
 
-	mu       sync.Mutex
-	sources  map[string]state.State
-	holder   string
+	mu sync.Mutex
+	// sources is what AirPlay and each person's Spotify do, by state.AirPlay or the person.
+	sources map[string]state.State
+	// holder is the source that has the speaker, or "".
+	holder string
+	// asked is who is to pick BlueRelief in Spotify, and since when.
+	asked    map[string]time.Time
 	changed  chan struct{}
 	stopping chan struct{}
 }
@@ -72,6 +84,7 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 	s.stopping = make(chan struct{})
 	context.AfterFunc(ctx, func() { close(s.stopping) })
 	s.sources = map[string]state.State{}
+	s.asked = map[string]time.Time{}
 
 	mux := http.NewServeMux()
 	handle := func(pattern string, answer func(*http.Request, string) (any, error)) {
@@ -88,6 +101,7 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 	handle("GET /v1/player", s.player)
 	mux.HandleFunc("GET /v1/events", s.events)
 	mux.HandleFunc("GET "+artworkPath, s.artwork)
+	handle("POST /v1/speaker", s.claim)
 	handle("POST /v1/player/play", s.play)
 	handle("POST /v1/player/pause", s.transport(Transport.Pause))
 	handle("POST /v1/player/next", s.transport(Transport.Next))
@@ -131,15 +145,23 @@ func (s *Server) keyed(next http.Handler) http.Handler {
 	})
 }
 
-// Watch follows both sources until ctx ends. When one takes the speaker from
-// the other, it pauses the one that lost it.
+// Watch follows every source until ctx ends. When one takes the speaker, the
+// others that play are paused.
 func (s *Server) Watch(ctx context.Context) {
 	take := func(source string, now state.State) {
-		if loser := s.take(source, now); loser != nil {
+		for _, loser := range s.take(source, now) {
 			go pause(ctx, loser)
 		}
 	}
-	go s.Speaker.Follow(ctx, func(now state.State) { take(state.Spotify, now) })
+	for person, speaker := range s.Speakers {
+		s.reveal(ctx, person, false)
+		go speaker.Follow(ctx, func(now state.State) {
+			take(person, now)
+			if now.Source.SignedIn && s.chosen(person) {
+				go s.settle(ctx, person)
+			}
+		})
+	}
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	var last os.FileInfo
@@ -151,6 +173,9 @@ func (s *Server) Watch(ctx context.Context) {
 				take(state.AirPlay, now)
 			}
 		}
+		for _, person := range s.late() {
+			s.reveal(ctx, person, false)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -159,35 +184,97 @@ func (s *Server) Watch(ctx context.Context) {
 	}
 }
 
-// take records what a source does now, and returns the other one when that has
-// to stop. A source has the speaker from when it starts playing, or while no
-// other wants it, so picking BlueRelief in Spotify does not cut off AirPlay.
-func (s *Server) take(source string, now state.State) (loser Transport) {
+// take records what a source does now, and returns those that have to stop
+// for it. A source has the speaker from when it starts playing, or while no
+// other wants it, so picking BlueRelief in Spotify does not cut anyone off.
+func (s *Server) take(source string, now state.State) (losers []Transport) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	other, control := state.AirPlay, s.AirPlay
-	if source == state.AirPlay {
-		other, control = state.Spotify, s.Speaker
-	}
 	started := plays(now) && !plays(s.sources[source])
 	s.sources[source] = now
 	switch {
 	case started:
 		s.holder = source
-		if plays(s.sources[other]) {
-			loser = control
+		for other, doing := range s.sources {
+			if other != source && plays(doing) {
+				losers = append(losers, s.control(other))
+			}
 		}
 	case now.Source.Active && s.holder == "":
 		s.holder = source
 	case !now.Source.Active && s.holder == source:
 		s.holder = ""
-		if s.sources[other].Source.Active {
-			s.holder = other
+		for other, doing := range s.sources {
+			if doing.Source.Active && (s.holder == "" || other < s.holder) {
+				s.holder = other
+			}
 		}
 	}
 	close(s.changed)
 	s.changed = make(chan struct{})
-	return loser
+	return losers
+}
+
+func (s *Server) control(source string) Transport {
+	if source == state.AirPlay {
+		return s.AirPlay
+	}
+	return s.Speakers[source]
+}
+
+// claim gives the speaker to the caller's own Spotify. One that is not signed in
+// there yet is shown to their phone, and claims the speaker once they pick it.
+func (s *Server) claim(r *http.Request, caller string) (any, error) {
+	speaker, has := s.Speakers[caller]
+	if !has {
+		return nil, &problem{http.StatusConflict, "BlueRelief has no Spotify for you"}
+	}
+	s.mu.Lock()
+	signedIn := s.sources[caller].Source.SignedIn
+	if !signedIn {
+		s.asked[caller] = time.Now()
+	}
+	s.mu.Unlock()
+	if signedIn {
+		return map[string]bool{"choose": false}, speaker.Claim(r.Context())
+	}
+	s.reveal(r.Context(), caller, true)
+	return map[string]bool{"choose": true}, nil
+}
+
+// chosen says whether a person who has just signed in was asked to.
+func (s *Server) chosen(person string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, asked := s.asked[person]
+	delete(s.asked, person)
+	return asked
+}
+
+// late takes back what was asked of those who never picked it.
+func (s *Server) late() (people []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for person, since := range s.asked {
+		if time.Since(since) > choosing {
+			delete(s.asked, person)
+			people = append(people, person)
+		}
+	}
+	return people
+}
+
+func (s *Server) settle(ctx context.Context, person string) {
+	s.reveal(ctx, person, false)
+	if err := s.Speakers[person].Claim(ctx); err != nil {
+		log.Printf("%s signed in, but does not play: %v", person, err)
+	}
+}
+
+func (s *Server) reveal(ctx context.Context, person string, on bool) {
+	if err := s.Reveal(ctx, person, on); err != nil {
+		log.Printf("could not show or hide the speaker of %s: %v", person, err)
+	}
 }
 
 func plays(source state.State) bool { return source.Source.Active && source.Playback.IsPlaying }
@@ -216,23 +303,34 @@ func (s *Server) Prune(ctx context.Context) {
 	}
 }
 
-// holding names the source that has the speaker, or "" when none does.
-func (s *Server) holding() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.holder
+// seen names the source a caller has before them, or "" when there is none:
+// what the speaker plays, or else their own. Someone else's that is paused is
+// not in their way.
+func (s *Server) seen(caller string) string {
+	holder := s.holder
+	if holder == "" || holder == caller || holder == state.AirPlay || plays(s.sources[holder]) {
+		return holder
+	}
+	if s.sources[caller].Source.Active {
+		return caller
+	}
+	return ""
 }
 
-// now is the picture as of this moment, and what closes when it changes.
-func (s *Server) now() (Player, <-chan struct{}) {
+// now is the caller's picture as of this moment, and what closes when it changes.
+func (s *Server) now(caller string) (Player, <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return picture(s.holder, s.sources, time.Now()), s.changed
+	return picture(s.seen(caller), caller, s.sources, time.Now()), s.changed
 }
 
 // Player is the wire's picture of the speaker. PositionMS is as of the moment it was sent.
 type Player struct {
-	Source     string `json:"source,omitempty"`
+	Source string `json:"source,omitempty"`
+	// Person is whose Spotify it is, by device key name.
+	Person string `json:"person,omitempty"`
+	// Ready is whether the caller's own Spotify is signed in on the speaker.
+	Ready      bool   `json:"ready"`
 	IsPlaying  bool   `json:"is_playing"`
 	PositionMS int    `json:"position_ms"`
 	Volume     *int   `json:"volume,omitempty"`
@@ -251,12 +349,15 @@ type Track struct {
 	Artwork string `json:"artwork,omitempty"`
 }
 
-func picture(holder string, sources map[string]state.State, now time.Time) Player {
-	player := Player{Source: holder, Repeat: "off"}
+func picture(holder, caller string, sources map[string]state.State, now time.Time) Player {
+	player := Player{Source: holder, Repeat: "off", Ready: sources[caller].Source.SignedIn}
 	if holder == "" {
-		// What Spotify will play at when somebody starts it.
-		player.Volume = sources[state.Spotify].Settings.VolumePercent
+		// What Spotify will play at when they start it.
+		player.Volume = sources[caller].Settings.VolumePercent
 		return player
+	}
+	if holder != state.AirPlay {
+		player.Source, player.Person = state.Spotify, holder
 	}
 	current := sources[holder]
 	player.Volume = current.Settings.VolumePercent
@@ -287,8 +388,8 @@ func picture(holder string, sources map[string]state.State, now time.Time) Playe
 	return player
 }
 
-func (s *Server) player(*http.Request, string) (any, error) {
-	player, _ := s.now()
+func (s *Server) player(_ *http.Request, caller string) (any, error) {
+	player, _ := s.now(caller)
 	return player, nil
 }
 
@@ -299,7 +400,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	ping := time.NewTicker(pingInterval)
 	defer ping.Stop()
 	for {
-		player, changed := s.now()
+		player, changed := s.now(deviceOf(r))
 		data, err := json.Marshal(player)
 		if err != nil {
 			return
@@ -339,16 +440,27 @@ func (s *Server) artwork(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-func (s *Server) source() Transport {
-	if s.holding() == state.AirPlay {
-		return s.AirPlay
+// source is what a caller's controls act on: what they see, or else their own.
+func (s *Server) source(caller string) (Transport, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	source := s.seen(caller)
+	if source == "" {
+		source = caller
 	}
-	return s.Speaker
+	if _, has := s.Speakers[source]; !has && source != state.AirPlay {
+		return nil, &problem{http.StatusConflict, "Nothing is on"}
+	}
+	return s.control(source), nil
 }
 
 func (s *Server) transport(command func(Transport, context.Context) error) func(*http.Request, string) (any, error) {
-	return func(r *http.Request, _ string) (any, error) {
-		return nil, command(s.source(), r.Context())
+	return func(r *http.Request, caller string) (any, error) {
+		source, err := s.source(caller)
+		if err != nil {
+			return nil, err
+		}
+		return nil, command(source, r.Context())
 	}
 }
 
@@ -362,12 +474,12 @@ func (s *Server) play(r *http.Request, caller string) (any, error) {
 		return nil, err
 	}
 	if wanted.Context == "" && len(wanted.Tracks) == 0 {
-		return nil, s.source().Play(r.Context())
+		return s.transport(Transport.Play)(r, caller)
 	}
 	return nil, s.Library.Play(r.Context(), caller, wanted.Context, wanted.Tracks)
 }
 
-func (s *Server) volume(r *http.Request, _ string) (any, error) {
+func (s *Server) volume(r *http.Request, caller string) (any, error) {
 	var wanted struct {
 		Percent *int `json:"percent"`
 	}
@@ -377,10 +489,14 @@ func (s *Server) volume(r *http.Request, _ string) (any, error) {
 	if wanted.Percent == nil || *wanted.Percent < 0 || *wanted.Percent > 100 {
 		return nil, invalid("percent must be 0 to 100")
 	}
-	return nil, s.source().Volume(r.Context(), *wanted.Percent)
+	source, err := s.source(caller)
+	if err != nil {
+		return nil, err
+	}
+	return nil, source.Volume(r.Context(), *wanted.Percent)
 }
 
-func (s *Server) seek(r *http.Request, _ string) (any, error) {
+func (s *Server) seek(r *http.Request, caller string) (any, error) {
 	var wanted struct {
 		PositionMS *int `json:"position_ms"`
 	}
@@ -390,12 +506,12 @@ func (s *Server) seek(r *http.Request, _ string) (any, error) {
 	if wanted.PositionMS == nil || *wanted.PositionMS < 0 {
 		return nil, invalid("position_ms must be 0 or more")
 	}
-	return nil, s.spotifyOnly(func() error {
-		return s.Speaker.Seek(r.Context(), *wanted.PositionMS)
+	return nil, s.spotifyOnly(caller, func(speaker Speaker) error {
+		return speaker.Seek(r.Context(), *wanted.PositionMS)
 	})
 }
 
-func (s *Server) shuffle(r *http.Request, _ string) (any, error) {
+func (s *Server) shuffle(r *http.Request, caller string) (any, error) {
 	var wanted struct {
 		On *bool `json:"on"`
 	}
@@ -405,12 +521,12 @@ func (s *Server) shuffle(r *http.Request, _ string) (any, error) {
 	if wanted.On == nil {
 		return nil, invalid("on must be true or false")
 	}
-	return nil, s.spotifyOnly(func() error {
-		return s.Speaker.Shuffle(r.Context(), *wanted.On)
+	return nil, s.spotifyOnly(caller, func(speaker Speaker) error {
+		return speaker.Shuffle(r.Context(), *wanted.On)
 	})
 }
 
-func (s *Server) repeat(r *http.Request, _ string) (any, error) {
+func (s *Server) repeat(r *http.Request, caller string) (any, error) {
 	var wanted struct {
 		Mode string `json:"mode"`
 	}
@@ -420,16 +536,21 @@ func (s *Server) repeat(r *http.Request, _ string) (any, error) {
 	if wanted.Mode != "off" && wanted.Mode != "context" && wanted.Mode != "track" {
 		return nil, invalid("mode must be off, context or track")
 	}
-	return nil, s.spotifyOnly(func() error {
-		return s.Speaker.Repeat(r.Context(), wanted.Mode)
+	return nil, s.spotifyOnly(caller, func(speaker Speaker) error {
+		return speaker.Repeat(r.Context(), wanted.Mode)
 	})
 }
 
-func (s *Server) spotifyOnly(command func() error) error {
-	if s.holding() == state.AirPlay {
+func (s *Server) spotifyOnly(caller string, command func(Speaker) error) error {
+	source, err := s.source(caller)
+	if err != nil {
+		return err
+	}
+	speaker, is := source.(Speaker)
+	if !is {
 		return &problem{http.StatusConflict, "AirPlay cannot do that"}
 	}
-	return command()
+	return command(speaker)
 }
 
 func (s *Server) playlists(r *http.Request, caller string) (any, error) {

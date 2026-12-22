@@ -3,8 +3,11 @@ package soloist
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -49,7 +52,19 @@ func speaker(t *testing.T, greeting []string, answer func(asked string) string) 
 		}
 	}))
 	t.Cleanup(server.Close)
-	return Player{Addr: strings.TrimPrefix(server.URL, "http://")}
+	return at(t, strings.TrimPrefix(server.URL, "http://"))
+}
+
+func at(t *testing.T, addr string) Player {
+	t.Helper()
+	data := t.TempDir()
+	host, port, _ := net.SplitHostPort(addr)
+	for name, text := range map[string]string{"ws.addr": host, "ws.port": port} {
+		if err := os.WriteFile(filepath.Join(data, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return Player{Data: data}
 }
 
 func follow(t *testing.T, greeting ...string) state.State {
@@ -141,6 +156,35 @@ func TestCommandsAndTheirAnswers(t *testing.T) {
 	}
 }
 
+func TestClaim(t *testing.T) {
+	const paused = `{"type":"playback_state","status":"paused","is_active":true}`
+	const playing = `{"type":"playback_changed","status":"playing"}`
+	const refused = `{"type":"error","message":"nothing to play"}`
+	for name, test := range map[string]struct {
+		answers map[string]string
+		want    string
+	}{
+		"a song comes along from the phone": {map[string]string{"activate": playing}, "activate"},
+		"a paused one is started":           {map[string]string{"activate": paused, "play": playing}, "activate play"},
+		"there is nothing to play":          {map[string]string{"activate": paused, "play": refused}, "activate play"},
+	} {
+		var asked []string
+		player := speaker(t, []string{signedIn}, func(command string) string {
+			_, name, _ := strings.Cut(command, `"command":"`)
+			name, _, _ = strings.Cut(name, `"`)
+			asked = append(asked, name)
+			return test.answers[name]
+		})
+		if err := player.Claim(context.Background()); err != nil || strings.Join(asked, " ") != test.want {
+			t.Errorf("%s: %v, asked %q", name, err, asked)
+		}
+	}
+	signedOut := speaker(t, nil, func(string) string { return `{"type":"error","message":"command requires authentication"}` })
+	if err := signedOut.Claim(context.Background()); !errors.Is(err, ErrSignedOut) {
+		t.Errorf("signed out: %v", err)
+	}
+}
+
 func TestRefusedCommands(t *testing.T) {
 	refusing := func(message string) Player {
 		return speaker(t, nil, func(string) string { return `{"type":"error","message":"` + message + `"}` })
@@ -151,7 +195,7 @@ func TestRefusedCommands(t *testing.T) {
 	if err := refusing("seek failed").Seek(context.Background(), 5); err == nil || err.Error() != "Spotify: seek failed" {
 		t.Errorf("refused: %v", err)
 	}
-	if err := (Player{Addr: "127.0.0.1:1"}).Play(context.Background()); !errors.Is(err, ErrDown) {
+	if err := at(t, "127.0.0.1:1").Play(context.Background()); !errors.Is(err, ErrDown) {
 		t.Errorf("down: %v", err)
 	}
 }

@@ -7,7 +7,7 @@ controls both. Its one client is [Incandenza](../Incandenza): a row on Home and
 a player page.
 
 ```
-Soloist ── WebSocket, 127.0.0.1:9092 ─────┐
+a Soloist each ── WebSocket on 127.0.0.1 ─┐
                                           ├─ bluerelief-server :8085 ─ BlueReliefClient ─ Incandenza
 shairport ─ airplay-event ─ airplay.json ─┘   │
           └ MPRIS bus ────────────────────────┤
@@ -22,8 +22,9 @@ Incandenza's `docs/devices.md`; `hub/devices.py` there puts the file here.
 
 | Route | Does |
 |---|---|
-| `GET /v1/player` | source, track, position, volume, shuffle, repeat |
+| `GET /v1/player` | source, whose it is (`person`), track, position, volume, shuffle, repeat; `ready` when the caller's own Spotify is signed in on the speaker |
 | `GET /v1/events` | the same as `player` events, on every change |
+| `POST /v1/speaker` | gives the speaker to the caller's own Spotify and has it play; `{"choose": true}` when they first have to choose BlueRelief in Spotify |
 | `POST /v1/player/{play,pause,next,previous}` | `play` takes `{"context": uri}` or `{"tracks": [uri]}` to start something |
 | `POST /v1/player/{volume,seek,shuffle,repeat}` | `{"percent"}`, `{"position_ms"}`, `{"on"}`, `{"mode": "off"\|"context"\|"track"}` |
 | `GET /v1/library/{playlists,recent}` | the caller's own |
@@ -33,15 +34,22 @@ Incandenza's `docs/devices.md`; `hub/devices.py` there puts the file here.
 
 `BlueReliefClient/` is that wire in Swift, and the only thing that speaks it.
 
-**Accounts.** Anyone who picks BlueRelief in Spotify on the home Wi-Fi has the
-speaker, whatever account they use, and anyone with a device key can play,
-pause, skip and turn it up. Connecting an account in the app is for that
-person's playlists and for Incandenza's DJ, which plays and keeps songs as them:
+**A Spotify each.** Everyone in `SPOTIFY_PEOPLE` has a Soloist of their own, all
+called BlueRelief, each signed in to its person's account for good, so nobody has
+to hand the speaker over. Spotify signs one in only when BlueRelief is chosen in
+its app on the same network, once: the first `POST /v1/speaker` lets the home
+network see that person's Soloist, and hides it again once they have. Hidden, it
+is in its own account's list of devices only.
+
+**Accounts.** Connecting one in the app is for that person's playlists and for
+Incandenza's DJ, which plays and keeps songs as them:
 `/var/lib/BlueRelief/accounts.json` holds the accounts by device key name. An
 account connected before a permission was added to `scopes` has to connect again.
 
-**One source at a time.** When AirPlay or Spotify starts playing, the server
-pauses the other.
+**One source at a time.** When AirPlay or someone's Spotify starts playing, the
+server pauses the others. Anyone with a device key can pause, skip and turn up
+what plays. Someone else's Spotify that is paused is out of the way: the caller
+sees their own.
 
 ## Deploy
 
@@ -76,6 +84,7 @@ ssh BlueRelief 'sudo bluerelief-config AIRPLAY off'   # set + apply
 | `AIRPLAY` | `on` `off` | no AirPlay receiver |
 | `SPOTIFY_CLIENT_ID` | app ID | empty = no accounts, no libraries |
 | `SPOTIFY_DEVICE_NAME` | device name | |
+| `SPOTIFY_PEOPLE` | device key names, with spaces between | empty = no Spotify Connect |
 
 Switches are systemd `ExecCondition=`, so an `off` feature is **skipped** at
 boot — `inactive`, no process, no logs. That is correct, not broken.
@@ -88,7 +97,8 @@ is the only copy — a deploy creates it once from
 
 ```sh
 ssh BlueRelief bluerelief-status        # switches, services, API, Spotify, resets
-ssh BlueRelief bluerelief-spotify now   # any `soloist ctl` command: status, trace, pause ...
+ssh BlueRelief bluerelief-spotify            # everyone's status
+ssh BlueRelief bluerelief-spotify ding now   # any `soloist ctl` command: status, trace, pause ...
 ssh BlueRelief 'sudo journalctl -u bluerelief-server -n 50'
 ```
 
@@ -121,8 +131,9 @@ connected and stayed silent.
 - A build stops working 90 days after Spotify made it.
   `bluerelief-spotify-update.timer` installs the newest each morning, unless a
   song is playing.
-- One API key serves everyone. `/var/lib/soloist/data` holds it, the device ID
-  and the last sign-in, which comes back after a restart.
+- One API key serves everyone, and opens only under the device ID it was saved
+  with, so all share that too. `/var/lib/soloist/people` holds the sign-ins, which
+  come back after a restart.
 
 ## One-time setup
 
@@ -138,6 +149,7 @@ under User Management can connect. Then
 ```sh
 ./scripts/install-soloist.sh
 bin/bluerelief-spotify key     # "Spotify Soloist API Key" in the dashboard, Premium
+sudo bin/bluerelief-config SPOTIFY_PEOPLE "ding sienna"
 ```
 
 **AirPlay** — before the first deploy:

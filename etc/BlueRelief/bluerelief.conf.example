@@ -32,7 +32,7 @@
 # reads as "on". A broken config must never silence the music.
 
 # SPOTIFY=on|off — Spotify Connect via Spotify Soloist.
-#   Gates: bluerelief-spotify.service
+#   Gates: bluerelief-spotify@<person>.service, one for everyone in SPOTIFY_PEOPLE
 SPOTIFY=on
 
 # AIRPLAY=on|off — AirPlay receiver ("BlueRelief AirPlay") via shairport-sync.
@@ -47,3 +47,7 @@ SPOTIFY_CLIENT_ID=
 
 # SPOTIFY_DEVICE_NAME — the speaker's name in Spotify.
 SPOTIFY_DEVICE_NAME=BlueRelief
+
+# SPOTIFY_PEOPLE — who has a Spotify of their own on the speaker: the names of
+# their Incandenza device keys, with spaces between.
+SPOTIFY_PEOPLE=

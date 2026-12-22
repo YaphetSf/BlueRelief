@@ -36,7 +36,7 @@ const airplayGone = `{"source": {"kind": "idle", "active": false}}`
 func spotifyIs(playing bool) state.State {
 	position, duration, volume, shuffle, repeat := 1000, 60000, 72, true, "context"
 	return state.State{
-		Source:   state.Source{Kind: state.Spotify, Active: true},
+		Source:   state.Source{Kind: state.Spotify, Active: true, SignedIn: true},
 		Playback: state.Playback{IsPlaying: playing, PositionMS: &position, PositionUpdatedAt: time.Now().Add(-time.Hour)},
 		Track:    &state.Track{ID: "t1", Name: "Song", DurationMS: &duration, Artists: []string{"A"}, Album: "Album", Covers: []string{"https://art"}},
 		Settings: state.Settings{VolumePercent: &volume, Shuffle: &shuffle, Repeat: &repeat},
@@ -75,25 +75,27 @@ func (f fakeAirPlay) Volume(_ context.Context, percent int) error {
 
 type fakeSpeaker struct {
 	*calls
+	name   string
 	states chan state.State
 }
 
-func (f fakeSpeaker) Play(context.Context) error     { return f.add("speaker play") }
-func (f fakeSpeaker) Pause(context.Context) error    { return f.add("speaker pause") }
-func (f fakeSpeaker) Next(context.Context) error     { return f.add("speaker next") }
-func (f fakeSpeaker) Previous(context.Context) error { return f.add("speaker previous") }
+func (f fakeSpeaker) Play(context.Context) error     { return f.add(f.name + " play") }
+func (f fakeSpeaker) Pause(context.Context) error    { return f.add(f.name + " pause") }
+func (f fakeSpeaker) Next(context.Context) error     { return f.add(f.name + " next") }
+func (f fakeSpeaker) Previous(context.Context) error { return f.add(f.name + " previous") }
 func (f fakeSpeaker) Volume(_ context.Context, percent int) error {
-	return f.add(fmt.Sprint("speaker volume ", percent))
+	return f.add(fmt.Sprint(f.name, " volume ", percent))
 }
 func (f fakeSpeaker) Seek(_ context.Context, positionMS int) error {
-	return f.add(fmt.Sprint("speaker seek ", positionMS))
+	return f.add(fmt.Sprint(f.name, " seek ", positionMS))
 }
 func (f fakeSpeaker) Shuffle(_ context.Context, on bool) error {
-	return f.add(fmt.Sprint("speaker shuffle ", on))
+	return f.add(fmt.Sprint(f.name, " shuffle ", on))
 }
 func (f fakeSpeaker) Repeat(_ context.Context, mode string) error {
-	return f.add("speaker repeat " + mode)
+	return f.add(f.name + " repeat " + mode)
 }
+func (f fakeSpeaker) Claim(context.Context) error { return f.add(f.name + " claim") }
 func (f fakeSpeaker) Follow(ctx context.Context, report func(state.State)) {
 	for {
 		select {
@@ -110,7 +112,7 @@ type rig struct {
 	server *Server
 	http   *httptest.Server
 	calls  *calls
-	states chan state.State
+	states map[string]chan state.State
 }
 
 func write(t *testing.T, path, text string) {
@@ -129,12 +131,12 @@ func registered(name, key, rest string) string {
 	return "[[device]]\nname = \"" + name + "\"\nsha256 = \"" + hex.EncodeToString(sum[:]) + "\"\n" + rest + "\n"
 }
 
-// newRig serves two people with accounts, "ding" and "guest", while nothing plays.
+// newRig serves two people with accounts and a Spotify on the speaker each, "ding" and "guest", while nothing plays.
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	folder := t.TempDir()
 	made := &calls{}
-	speaker := fakeSpeaker{made, make(chan state.State)}
+	states := map[string]chan state.State{"ding": make(chan state.State), "guest": make(chan state.State)}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if r.URL.Path == "/me/player/devices" {
@@ -167,9 +169,18 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	music := &Server{
-		Registry:    devices.NewRegistry(filepath.Join(folder, "devices.toml")),
-		Accounts:    store,
-		Speaker:     speaker,
+		Registry: devices.NewRegistry(filepath.Join(folder, "devices.toml")),
+		Accounts: store,
+		Speakers: map[string]Speaker{
+			"ding":  fakeSpeaker{made, "ding's", states["ding"]},
+			"guest": fakeSpeaker{made, "guest's", states["guest"]},
+		},
+		Reveal: func(_ context.Context, person string, on bool) error {
+			if !on {
+				return nil // everyone is hidden to begin with
+			}
+			return made.add("reveal " + person)
+		},
 		AirPlay:     fakeAirPlay{made},
 		Library:     spotify.NewClientAt(api.URL, store, "BlueRelief"),
 		AirPlayPath: filepath.Join(folder, "airplay.json"),
@@ -179,15 +190,15 @@ func newRig(t *testing.T) *rig {
 	served := httptest.NewServer(music.Handler(ctx))
 	go music.Watch(ctx)
 	t.Cleanup(func() { cancel(); served.Close() })
-	return &rig{t, music, served, made, speaker.states}
+	return &rig{t, music, served, made, states}
 }
 
-// playing is a rig whose speaker one source has.
+// playing is a rig whose speaker one source has: AirPlay, or a person's Spotify.
 func playing(t *testing.T, source string) *rig {
 	t.Helper()
 	r := newRig(t)
-	if source == state.Spotify {
-		r.spotify(spotifyIs(true))
+	if source != state.AirPlay {
+		r.states[source] <- spotifyIs(true)
 	} else {
 		r.airplay(airplay)
 	}
@@ -195,17 +206,23 @@ func playing(t *testing.T, source string) *rig {
 	return r
 }
 
-func (r *rig) spotify(now state.State) { r.states <- now }
+func (r *rig) spotify(now state.State) { r.states["ding"] <- now }
 func (r *rig) airplay(text string)     { write(r.t, r.server.AirPlayPath, text) }
+
+func (r *rig) holding() string {
+	r.server.mu.Lock()
+	defer r.server.mu.Unlock()
+	return r.server.holder
+}
 
 func (r *rig) holds(source string) {
 	r.t.Helper()
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
-		if r.server.holding() == source {
+		if r.holding() == source {
 			return
 		}
 	}
-	r.t.Fatalf("%q has the speaker, not %q", r.server.holding(), source)
+	r.t.Fatalf("%q has the speaker, not %q", r.holding(), source)
 }
 
 func (r *rig) ask(key, method, path, body string) (int, string) {
@@ -235,7 +252,7 @@ func (r *rig) until(want string) {
 }
 
 func TestEveryPathWantsAKeyWithMusic(t *testing.T) {
-	r := playing(t, state.Spotify)
+	r := playing(t, "ding")
 	for _, path := range []string{"/", "/v1/player", "/v1/events", "/v1/artwork", "/v1/account", "/nothing"} {
 		if status, body := r.ask("", "GET", path, ""); status != 401 || body != `{"detail":"device key required"}` {
 			t.Errorf("%s without a key: %d %s", path, status, body)
@@ -250,9 +267,9 @@ func TestEveryPathWantsAKeyWithMusic(t *testing.T) {
 }
 
 func TestPlayerShowsTheSource(t *testing.T) {
-	r := playing(t, state.Spotify)
+	r := playing(t, "ding")
 	_, body := r.ask("visitor", "GET", "/v1/player", "")
-	want := `{"source":"spotify","is_playing":true,"position_ms":60000,"volume":72,"shuffle":true,"repeat":"context",` +
+	want := `{"source":"spotify","person":"ding","ready":false,"is_playing":true,"position_ms":60000,"volume":72,"shuffle":true,"repeat":"context",` +
 		`"track":{"id":"t1","title":"Song","artists":["A"],"album":"Album","duration_ms":60000,"artwork":"https://art"}}`
 	if body != want {
 		t.Errorf("spotify: %s", body)
@@ -260,7 +277,7 @@ func TestPlayerShowsTheSource(t *testing.T) {
 
 	r = playing(t, state.AirPlay)
 	_, body = r.ask("visitor", "GET", "/v1/player", "")
-	want = `{"source":"airplay","is_playing":true,"position_ms":0,"volume":50,"shuffle":false,"repeat":"off",` +
+	want = `{"source":"airplay","ready":false,"is_playing":true,"position_ms":0,"volume":50,"shuffle":false,"repeat":"off",` +
 		`"track":{"id":"airplay:1","title":"Cast","artists":[],"artwork":"/v1/artwork?rev=1"}}`
 	if body != want {
 		t.Errorf("airplay: %s", body)
@@ -270,13 +287,13 @@ func TestPlayerShowsTheSource(t *testing.T) {
 	}
 
 	r = newRig(t)
-	if _, body = r.ask("owner", "GET", "/v1/player", ""); body != `{"is_playing":false,"position_ms":0,"shuffle":false,"repeat":"off"}` {
+	if _, body = r.ask("owner", "GET", "/v1/player", ""); body != `{"ready":false,"is_playing":false,"position_ms":0,"shuffle":false,"repeat":"off"}` {
 		t.Errorf("idle: %s", body)
 	}
 }
 
 func TestControlsReachTheSpeaker(t *testing.T) {
-	r := playing(t, state.Spotify)
+	r := playing(t, "ding")
 	for path, asked := range map[string][2]string{
 		"pause": {"", "pause"}, "next": {"", "next"}, "previous": {"", "previous"}, "play": {"", "play"},
 		"volume": {`{"percent": 30}`, "volume 30"}, "seek": {`{"position_ms": 5}`, "seek 5"},
@@ -287,7 +304,7 @@ func TestControlsReachTheSpeaker(t *testing.T) {
 			if status, reply := r.ask(key, "POST", "/v1/player/"+path, asked[0]); status != 204 {
 				t.Errorf("%s: %d %s", path, status, reply)
 			}
-			if made := r.calls.take(); made != "speaker "+asked[1] {
+			if made := r.calls.take(); made != "ding's "+asked[1] {
 				t.Errorf("%s asked %q", path, made)
 			}
 		}
@@ -326,7 +343,7 @@ func TestAirPlayTakesTransportAndVolumeOnly(t *testing.T) {
 }
 
 func TestBadRequests(t *testing.T) {
-	r := playing(t, state.Spotify)
+	r := playing(t, "ding")
 	for path, bodies := range map[string][]string{
 		"volume":  {"", "{}", `{"percent": 101}`, `{"percent": -1}`, "nonsense"},
 		"seek":    {"", `{"position_ms": -1}`},
@@ -348,9 +365,9 @@ func TestBadRequests(t *testing.T) {
 }
 
 func TestTheSourceThatStartsHasTheSpeaker(t *testing.T) {
-	r := playing(t, state.Spotify)
+	r := playing(t, "ding")
 	r.airplay(airplay)
-	r.until("speaker pause")
+	r.until("ding's pause")
 	r.holds(state.AirPlay)
 	// Spotify paused, or picked again without playing, leaves AirPlay alone.
 	r.spotify(spotifyIs(false))
@@ -359,7 +376,7 @@ func TestTheSourceThatStartsHasTheSpeaker(t *testing.T) {
 	r.holds(state.AirPlay)
 	r.spotify(spotifyIs(true))
 	r.until("airplay pause")
-	r.holds(state.Spotify)
+	r.holds("ding")
 	r.airplay(airplayGone)
 	r.spotify(spotifyIs(true))
 	time.Sleep(3 * pollInterval)
@@ -374,11 +391,66 @@ func TestTheSourceThatStaysGetsTheSpeakerBack(t *testing.T) {
 	r := playing(t, state.AirPlay)
 	r.spotify(spotifyIs(false))
 	r.airplay(airplayGone)
-	r.holds(state.Spotify)
+	r.holds("ding")
+}
+
+func TestTwoPeopleShareTheSpeaker(t *testing.T) {
+	r := playing(t, "ding")
+	// The one who starts has it, and the other stops.
+	r.states["guest"] <- spotifyIs(true)
+	r.until("ding's pause")
+	r.holds("guest")
+	r.spotify(spotifyIs(false))
+	if _, body := r.ask("owner", "GET", "/v1/player", ""); !strings.Contains(body, `"person":"guest","ready":true,"is_playing":true`) {
+		t.Errorf("ding sees %s", body)
+	}
+	r.ask("owner", "POST", "/v1/player/next", "")
+	r.until("guest's next")
+	// What the other left paused is not in anyone's way.
+	r.states["guest"] <- spotifyIs(false)
+	for key, person := range map[string]string{"owner": "ding", "visitor": "guest"} {
+		if _, body := r.ask(key, "GET", "/v1/player", ""); !strings.Contains(body, `"person":"`+person+`"`) {
+			t.Errorf("%s sees %s", key, body)
+		}
+		r.ask(key, "POST", "/v1/player/play", "")
+		r.until(person + "'s play")
+	}
+	// Somebody with no Spotify on the speaker has only what plays.
+	if _, body := r.ask("newcomer", "GET", "/v1/player", ""); strings.Contains(body, "source") {
+		t.Errorf("newcomer sees %s", body)
+	}
+	if status, _ := r.ask("newcomer", "POST", "/v1/player/play", ""); status != 409 {
+		t.Errorf("newcomer's play: %d", status)
+	}
+}
+
+func TestClaimingTheSpeaker(t *testing.T) {
+	r := playing(t, "ding")
+	if status, body := r.ask("owner", "POST", "/v1/speaker", ""); status != 200 || body != `{"choose":false}` {
+		t.Errorf("claim: %d %s", status, body)
+	}
+	r.until("ding's claim")
+	// Not signed in on the speaker: shown to their phone until they pick it there, and theirs from then on.
+	if status, body := r.ask("visitor", "POST", "/v1/speaker", ""); status != 200 || body != `{"choose":true}` {
+		t.Errorf("first claim: %d %s", status, body)
+	}
+	r.until("reveal guest")
+	signedIn := state.State{Source: state.Source{Kind: state.Spotify, SignedIn: true}}
+	r.states["guest"] <- signedIn
+	r.until("guest's claim")
+	r.states["guest"] <- state.State{}
+	r.states["guest"] <- signedIn
+	time.Sleep(50 * time.Millisecond)
+	if made := r.calls.take(); made != "" {
+		t.Errorf("a sign-in nobody asked for made %q", made)
+	}
+	if status, _ := r.ask("newcomer", "POST", "/v1/speaker", ""); status != 409 {
+		t.Errorf("newcomer's claim: %d", status)
+	}
 }
 
 func TestEventsFollowTheSpeaker(t *testing.T) {
-	r := playing(t, state.Spotify)
+	r := playing(t, "ding")
 	request, _ := http.NewRequest("GET", r.http.URL+"/v1/events", nil)
 	request.Header.Set("Authorization", "Bearer visitor")
 	response, err := http.DefaultClient.Do(request)
@@ -413,7 +485,7 @@ func TestEventsFollowTheSpeaker(t *testing.T) {
 }
 
 func TestAccounts(t *testing.T) {
-	r := playing(t, state.Spotify)
+	r := playing(t, "ding")
 	if _, body := r.ask("visitor", "GET", "/v1/account", ""); body != `{"account":{"id":"other","name":"G"}}` {
 		t.Errorf("account: %s", body)
 	}

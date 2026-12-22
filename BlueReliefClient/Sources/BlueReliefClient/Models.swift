@@ -7,6 +7,10 @@ public struct Player: Decodable, Equatable, Sendable {
 
     /// Nil while nothing has the speaker.
     public let source: Source?
+    /// Whose Spotify it is, by the name of their device key.
+    public let person: String?
+    /// The person's own Spotify is signed in on the speaker.
+    public let isReady: Bool
     public var isPlaying: Bool
     /// Nil until the source has reported one.
     public var volume: Int?
@@ -17,8 +21,9 @@ public struct Player: Decodable, Equatable, Sendable {
     private var received: Date
 
     private enum CodingKeys: String, CodingKey {
-        case source, volume, shuffle, track
+        case source, person, volume, shuffle, track
         case `repeat`
+        case isReady = "ready"
         case isPlaying = "is_playing"
         case position = "position_ms"
     }
@@ -26,6 +31,8 @@ public struct Player: Decodable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         source = try values.decodeIfPresent(Source.self, forKey: .source)
+        person = try values.decodeIfPresent(String.self, forKey: .person)
+        isReady = try values.decode(Bool.self, forKey: .isReady)
         isPlaying = try values.decode(Bool.self, forKey: .isPlaying)
         volume = try values.decodeIfPresent(Int.self, forKey: .volume)
         shuffle = try values.decode(Bool.self, forKey: .shuffle)

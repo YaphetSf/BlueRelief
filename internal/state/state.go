@@ -23,6 +23,8 @@ type State struct {
 type Source struct {
 	Kind   string `json:"kind"`
 	Active bool   `json:"active"`
+	// SignedIn is whether a Spotify has its account.
+	SignedIn bool `json:"-"`
 }
 
 type Playback struct {
