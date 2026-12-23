@@ -3,6 +3,7 @@ package soloist
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,7 +33,7 @@ const song = `{"type":"playback_state","status":"playing","item":{"uri":"spotify
 	"available_actions":{"pause":{},"seek_forward":{"step_ms":15000}}}`
 
 // speaker is a Soloist that greets every client with some events and hands each command to answer.
-func speaker(t *testing.T, greeting []string, answer func(asked string) string) Player {
+func speaker(t *testing.T, greeting []string, answer func(asked string) []string) Player {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -48,7 +49,9 @@ func speaker(t *testing.T, greeting []string, answer func(asked string) string) 
 			if err != nil {
 				return
 			}
-			conn.Write(r.Context(), websocket.MessageText, []byte(answer(strings.TrimSpace(string(asked)))))
+			for _, event := range answer(strings.TrimSpace(string(asked))) {
+				conn.Write(r.Context(), websocket.MessageText, []byte(event))
+			}
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -64,7 +67,14 @@ func at(t *testing.T, addr string) Player {
 			t.Fatal(err)
 		}
 	}
-	return Player{Data: data}
+	return Player{Name: "ding", Data: data}
+}
+
+// named is the command in what a client sent.
+func named(asked string) string {
+	_, name, _ := strings.Cut(asked, `"command":"`)
+	name, _, _ = strings.Cut(name, `"`)
+	return name
 }
 
 func follow(t *testing.T, greeting ...string) state.State {
@@ -86,26 +96,30 @@ func follow(t *testing.T, greeting ...string) state.State {
 
 func TestFollowPutsTheEventsTogether(t *testing.T) {
 	now := follow(t, signedIn, song)
-	if !now.Source.Active || !now.Playback.IsPlaying || *now.Playback.PositionMS != 2 ||
-		now.Playback.PositionUpdatedAt.UnixMilli() != 1797974180742 {
+	if !now.Source.Active || !now.Playback.IsPlaying || !now.Playback.Sounds || now.Playback.PositionMS != 2 ||
+		now.Playback.PositionUpdatedAt.UnixMilli() != 1797974180742 || now.Playback.Speed != 1 {
 		t.Errorf("playback = %+v", now.Playback)
 	}
-	if *now.Settings.VolumePercent != 29 || *now.Settings.Shuffle || *now.Settings.Repeat != "off" {
+	if *now.Settings.VolumePercent != 29 || now.Settings.Shuffle || now.Settings.Repeat != "off" {
 		t.Errorf("settings = %+v", now.Settings)
 	}
 	track := now.Track
-	if track.ID != "t1" || track.Name != "Ribbon Factory" || track.Album != "Album" || *track.DurationMS != 254460 ||
-		!slices.Equal(track.Artists, []string{"Madra Salach"}) || !slices.Equal(track.Covers, []string{"large"}) {
+	if track.ID != "t1" || track.Name != "Ribbon Factory" || track.Album != "Album" || track.DurationMS != 254460 ||
+		!slices.Equal(track.Artists, []string{"Madra Salach"}) || track.Cover != "large" {
 		t.Errorf("track = %+v", track)
 	}
 
 	now = follow(t, signedIn, song, `{"type":"volume_changed","volume":40}`, `{"type":"playback_changed","status":"paused"}`,
 		`{"type":"position_sync","position":{"position_ms":9000,"timestamp_ms":1797974190000,"speed":0}}`)
-	if now.Playback.IsPlaying || *now.Playback.PositionMS != 9000 || *now.Settings.VolumePercent != 40 || now.Track.ID != "t1" {
+	if now.Playback.IsPlaying || now.Playback.Sounds || now.Playback.PositionMS != 9000 || *now.Settings.VolumePercent != 40 || now.Track.ID != "t1" {
 		t.Errorf("after three changes: %+v", now)
 	}
-	if now = follow(t, signedIn, song, `{"type":"playback_changed","status":"buffering"}`); !now.Playback.IsPlaying {
+	const buffering = `{"type":"playback_changed","status":"buffering"}`
+	if now = follow(t, signedIn, song, buffering); !now.Playback.IsPlaying || !now.Playback.Sounds {
 		t.Error("buffering between two songs reads as a stop")
+	}
+	if now = follow(t, signedIn, `{"type":"playback_state","status":"paused"}`, buffering); !now.Playback.IsPlaying || now.Playback.Sounds {
+		t.Error("a paused song that is only loaded reads as music")
 	}
 	if now = follow(t, signedIn, song, `{"type":"device_changed","is_active":false,"device_name":"BlueRelief"}`); now.Source.Active {
 		t.Error("another device took over, and the speaker still has it")
@@ -125,15 +139,13 @@ func TestAnEpisodeNamesItsShow(t *testing.T) {
 
 func TestCommandsAndTheirAnswers(t *testing.T) {
 	var asked []string
-	player := speaker(t, []string{signedIn, song}, func(command string) string {
+	player := speaker(t, []string{signedIn, song}, func(command string) []string {
 		asked = append(asked, command)
-		_, name, _ := strings.Cut(command, `"command":"`)
-		name, _, _ = strings.Cut(name, `"`)
-		return `{"type":"command_result","command":"` + name + `"}`
+		return []string{`{"type":"command_result","command":"` + named(command) + `"}`}
 	})
 	ctx := context.Background()
 	for _, err := range []error{player.Play(ctx), player.Pause(ctx), player.Next(ctx), player.Previous(ctx), player.Volume(ctx, 0),
-		player.Seek(ctx, 5), player.Shuffle(ctx, false), player.Repeat(ctx, "context"), player.Repeat(ctx, "track")} {
+		player.Seek(ctx, 5), player.Shuffle(ctx, false), player.Repeat(ctx, "context"), player.Repeat(ctx, "track"), player.Activate(ctx)} {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -150,44 +162,88 @@ func TestCommandsAndTheirAnswers(t *testing.T) {
 		`{"type":"command","command":"set_repeat_context","enabled":true}`,
 		`{"type":"command","command":"set_repeat_context","enabled":false}`,
 		`{"type":"command","command":"set_repeat_track","enabled":true}`,
+		`{"type":"command","command":"activate"}`,
 	}
 	if !slices.Equal(asked, want) {
 		t.Fatalf("asked %q", asked)
 	}
 }
 
-func TestClaim(t *testing.T) {
-	const paused = `{"type":"playback_state","status":"paused","is_active":true}`
-	const playing = `{"type":"playback_changed","status":"playing"}`
-	const refused = `{"type":"error","message":"nothing to play"}`
+// The orders of events are those that Soloist 2.1.1 sent when it was chosen in Spotify.
+func TestClaimAnswersOnceMusicSounds(t *testing.T) {
+	t.Cleanup(func() { quiet = time.Second })
+	const (
+		away      = `{"type":"auth_state","logged_in":true,"is_active":false,"device_name":"BlueRelief"}`
+		active    = `{"type":"device_changed","is_active":true,"device_name":"BlueRelief"}`
+		idle      = `{"type":"playback_state","status":"idle","item":{"uri":"","entity_type":"","decorations":{}}}`
+		paused    = `{"type":"playback_changed","status":"paused"}`
+		buffering = `{"type":"playback_changed","status":"buffering"}`
+		playing   = `{"type":"playback_changed","status":"playing"}`
+		done      = `{"type":"command_result","command":"play"}`
+		refused   = `{"type":"error","message":"nothing to play"}`
+		signedOut = `{"type":"error","message":"command requires authentication"}`
+	)
+	starts := []string{done, buffering, playing}
 	for name, test := range map[string]struct {
-		answers map[string]string
-		want    string
+		greeting, activated []string
+		// played is what each play is answered with, in turn.
+		played [][]string
+		// waits is whether it takes a quiet moment to see that nothing comes by itself.
+		waits bool
+		want  error
 	}{
-		"a song comes along from the phone": {map[string]string{"activate": playing}, "activate"},
-		"a paused one is started":           {map[string]string{"activate": paused, "play": playing}, "activate play"},
-		"there is nothing to play":          {map[string]string{"activate": paused, "play": refused}, "activate play"},
+		"it plays already":                  {greeting: []string{away, active, playing}},
+		"a song comes along from a phone":   {greeting: []string{away}, activated: []string{active, buffering, playing}},
+		"a paused one is loaded, and asked": {greeting: []string{away}, activated: []string{active, buffering, paused}, played: [][]string{starts}},
+		"a paused one is there already":     {greeting: []string{away, paused}, activated: []string{active}, played: [][]string{starts}},
+		"it was asked too early": {greeting: []string{away, paused}, activated: []string{active},
+			played: [][]string{{done, buffering, paused}, starts}},
+		"it did not hear the first time": {greeting: []string{away, paused}, activated: []string{active},
+			played: [][]string{{done}, starts}, waits: true},
+		"nothing is loaded, but there is a last song": {greeting: []string{away, idle}, activated: []string{active},
+			played: [][]string{starts}, waits: true},
+		"nothing to go on with, and it says so": {greeting: []string{away, idle}, activated: []string{active},
+			played: [][]string{{refused}}, waits: true, want: ErrNothing},
+		"nothing to go on with, and it does not say": {greeting: []string{away, idle}, activated: []string{active},
+			played: [][]string{{done}, {done}, {done}}, waits: true, want: ErrNothing},
+		"signed out": {activated: []string{signedOut}, want: ErrSignedOut},
+		"signed out meanwhile": {greeting: []string{away, paused}, activated: []string{active},
+			played: [][]string{{signedOut}}, want: ErrSignedOut},
+		"it is refused the speaker": {greeting: []string{away}, activated: []string{refused}, want: errors.New("Spotify: nothing to play")},
 	} {
-		var asked []string
-		player := speaker(t, []string{signedIn}, func(command string) string {
-			_, name, _ := strings.Cut(command, `"command":"`)
-			name, _, _ = strings.Cut(name, `"`)
-			asked = append(asked, name)
-			return test.answers[name]
+		if quiet = time.Minute; test.waits {
+			quiet = 50 * time.Millisecond
+		}
+		plays := 0
+		player := speaker(t, test.greeting, func(command string) []string {
+			if named(command) == "activate" {
+				return test.activated
+			}
+			plays++
+			return test.played[plays-1]
 		})
-		if err := player.Claim(context.Background()); err != nil || strings.Join(asked, " ") != test.want {
-			t.Errorf("%s: %v, asked %q", name, err, asked)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := player.Claim(ctx)
+		cancel()
+		if plays != len(test.played) || fmt.Sprint(err) != fmt.Sprint(test.want) {
+			t.Errorf("%s: %v after %d plays", name, err, plays)
 		}
 	}
-	signedOut := speaker(t, nil, func(string) string { return `{"type":"error","message":"command requires authentication"}` })
-	if err := signedOut.Claim(context.Background()); !errors.Is(err, ErrSignedOut) {
-		t.Errorf("signed out: %v", err)
+	if err := at(t, "127.0.0.1:1").Claim(context.Background()); !errors.Is(err, ErrDown) {
+		t.Errorf("down: %v", err)
+	}
+	// A song that never gets there is waited for as long as the caller likes.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	stuck := speaker(t, []string{away}, func(string) []string { return []string{active, buffering} })
+	if err := stuck.Claim(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a song that does not load: %v", err)
 	}
 }
 
 func TestRefusedCommands(t *testing.T) {
 	refusing := func(message string) Player {
-		return speaker(t, nil, func(string) string { return `{"type":"error","message":"` + message + `"}` })
+		return speaker(t, nil, func(string) []string { return []string{`{"type":"error","message":"` + message + `"}`} })
 	}
 	if err := refusing("command requires authentication").Play(context.Background()); !errors.Is(err, ErrSignedOut) {
 		t.Errorf("signed out: %v", err)

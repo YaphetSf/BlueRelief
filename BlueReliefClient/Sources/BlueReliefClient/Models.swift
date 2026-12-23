@@ -9,7 +9,9 @@ public struct Player: Decodable, Equatable, Sendable {
     public let source: Source?
     /// Whose Spotify it is, by the name of their device key.
     public let person: String?
-    /// The person's own Spotify is signed in on the speaker.
+    /// The phone that is sending AirPlay, by its name.
+    public let sender: String?
+    /// The person's own Spotify has been chosen once, and is signed in on the speaker since.
     public let isReady: Bool
     public var isPlaying: Bool
     /// Nil until the source has reported one.
@@ -17,11 +19,13 @@ public struct Player: Decodable, Equatable, Sendable {
     public var shuffle: Bool
     public var `repeat`: Repeat
     public let track: Track?
+    /// How fast the position runs while it plays: a podcast's own speed, or 0 for a song that is loading.
+    public let speed: Double
     private var position: TimeInterval
     private var received: Date
 
     private enum CodingKeys: String, CodingKey {
-        case source, person, volume, shuffle, track
+        case source, person, sender, volume, shuffle, track, speed
         case `repeat`
         case isReady = "ready"
         case isPlaying = "is_playing"
@@ -32,19 +36,21 @@ public struct Player: Decodable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         source = try values.decodeIfPresent(Source.self, forKey: .source)
         person = try values.decodeIfPresent(String.self, forKey: .person)
+        sender = try values.decodeIfPresent(String.self, forKey: .sender)
         isReady = try values.decode(Bool.self, forKey: .isReady)
         isPlaying = try values.decode(Bool.self, forKey: .isPlaying)
         volume = try values.decodeIfPresent(Int.self, forKey: .volume)
         shuffle = try values.decode(Bool.self, forKey: .shuffle)
         `repeat` = try values.decode(Repeat.self, forKey: .repeat)
         track = try values.decodeIfPresent(Track.self, forKey: .track)
+        speed = try values.decodeIfPresent(Double.self, forKey: .speed) ?? 1
         position = try values.decode(Double.self, forKey: .position) / 1000
         received = .now
     }
 
     /// Seconds into the track at `date`, never past its end.
     public func position(at date: Date) -> TimeInterval {
-        let now = isPlaying ? position + max(date.timeIntervalSince(received), 0) : position
+        let now = isPlaying ? position + max(date.timeIntervalSince(received), 0) * speed : position
         return min(now, track?.duration ?? now)
     }
 
@@ -105,4 +111,17 @@ public struct RecentTrack: Decodable, Equatable, Identifiable, Sendable {
 public struct SpotifyAccount: Decodable, Equatable, Sendable {
     public let id: String
     public let name: String
+    /// The day on which Spotify ends the connection. Nil for one from before that was kept.
+    public let until: Date?
+
+    private enum CodingKeys: String, CodingKey { case id, name, until }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        until = try values.decodeIfPresent(String.self, forKey: .until).flatMap {
+            try? Date($0, strategy: Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
+        }
+    }
 }

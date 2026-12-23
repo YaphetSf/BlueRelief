@@ -31,8 +31,6 @@ func main() {
 	}
 	addr := flag.String("addr", ":8085", "HTTP listen address")
 	peoplePath := flag.String("soloist", "/var/lib/soloist/people", "a folder for everyone in SPOTIFY_PEOPLE, with their Spotify Soloist's data")
-	airPlayPath := flag.String("airplay", "/run/BlueRelief/airplay.json", "what airplay-event writes")
-	artworkPath := flag.String("artwork", "/run/BlueRelief/airplay-artwork", "the current AirPlay artwork")
 	accountsPath := flag.String("accounts", "/var/lib/BlueRelief/accounts.json", "each device key's Spotify account")
 	registryPath := flag.String("devices", filepath.Join(home, ".config/incandenza/devices.toml"), "Incandenza's device keys")
 	flag.Parse()
@@ -48,22 +46,20 @@ func main() {
 	}
 	speakers := map[string]server.Speaker{}
 	for _, person := range strings.Fields(os.Getenv("SPOTIFY_PEOPLE")) {
-		speakers[person] = soloist.Player{Data: filepath.Join(*peoplePath, person, "data")}
+		speakers[person] = soloist.Player{Name: person, Data: filepath.Join(*peoplePath, person, "data")}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	music := &server.Server{
-		Registry:    devices.NewRegistry(*registryPath),
-		Accounts:    store,
-		Speakers:    speakers,
-		Reveal:      reveal,
-		AirPlay:     airplay.Player{},
-		Library:     spotify.NewClient(store, speaker),
-		AirPlayPath: *airPlayPath,
-		ArtworkPath: *artworkPath,
+		Registry: devices.NewRegistry(*registryPath),
+		Accounts: store,
+		Speakers: speakers,
+		Reveal:   reveal,
+		AirPlay:  airplay.Player{},
+		Library:  spotify.NewClient(store, speaker),
 	}
 	listener := &http.Server{Addr: *addr, Handler: music.Handler(ctx), ReadHeaderTimeout: 5 * time.Second}
-	go music.Watch(ctx)
+	music.Watch(ctx)
 	go music.Prune(ctx)
 	go func() {
 		<-ctx.Done()

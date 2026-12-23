@@ -86,9 +86,9 @@ public final class BlueReliefClient: Sendable {
         }
     }
 
-    /// Gives the speaker to the person's own Spotify and has it play. False when that
-    /// is not signed in there yet: they choose BlueRelief in the Spotify app, on the
-    /// home Wi-Fi, once and for good.
+    /// Gives the speaker to the person's own Spotify and returns once it plays there: what they
+    /// last had, or else their recent songs. False when that is not signed in there yet: they
+    /// choose BlueRelief in the Spotify app, on the home Wi-Fi, once and for good.
     public func claimSpeaker() async throws -> Bool {
         struct Reply: Decodable { let choose: Bool }
         return try await !send(request("speaker", method: "POST"), as: Reply.self).choose
@@ -96,9 +96,9 @@ public final class BlueReliefClient: Sendable {
 
     /// Resumes what is on the speaker.
     public func play() async throws { try await tell("player/play") }
-    /// Plays a playlist of the person's own.
+    /// Plays a playlist of the person's own, which gives them the speaker.
     public func play(_ playlist: Playlist) async throws { try await tell("player/play", ["context": playlist.uri]) }
-    /// Plays the tracks in order, from the first.
+    /// Plays the tracks in order, from the first, which gives them the speaker.
     public func play(_ tracks: [RecentTrack]) async throws {
         try await tell("player/play", ["tracks": tracks.map(\.uri)])
     }

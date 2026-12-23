@@ -1,12 +1,7 @@
-// Package state is what one source does on the speaker. AirPlay's is the file
-// airplay-event writes; Spotify's comes from Soloist.
+// Package state is what one source does on the speaker: AirPlay, or a person's Spotify.
 package state
 
-import (
-	"encoding/json"
-	"os"
-	"time"
-)
+import "time"
 
 const (
 	Spotify = "spotify"
@@ -14,64 +9,59 @@ const (
 )
 
 type State struct {
-	Source   Source   `json:"source"`
-	Playback Playback `json:"playback"`
-	Track    *Track   `json:"track"`
-	Settings Settings `json:"settings"`
+	Source   Source
+	Playback Playback
+	Track    *Track
+	Settings Settings
 }
 
 type Source struct {
-	Kind   string `json:"kind"`
-	Active bool   `json:"active"`
+	// Kind is empty while the source does not answer.
+	Kind   string
+	Active bool
 	// SignedIn is whether a Spotify has its account.
-	SignedIn bool `json:"-"`
+	SignedIn bool
+	// Sender is the name of the phone an AirPlay comes from.
+	Sender string
 }
 
 type Playback struct {
-	IsPlaying         bool      `json:"is_playing"`
-	PositionMS        *int      `json:"position_ms"`
-	PositionUpdatedAt time.Time `json:"position_updated_at"`
+	IsPlaying bool
+	// Sounds is whether it can be heard. A song that is only loading plays already.
+	Sounds            bool
+	PositionMS        int
+	PositionUpdatedAt time.Time
+	// Speed is what the position runs at while it plays: 1, a podcast's own, or 0 for a song that loads.
+	Speed float64
 }
 
 type Track struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	DurationMS *int     `json:"duration_ms"`
-	Covers     []string `json:"covers"`
-	Album      string   `json:"album"`
-	Artists    []string `json:"artists"`
-	ShowName   string   `json:"show_name"`
+	ID         string
+	Name       string
+	DurationMS int
+	// Cover is a public URL, or AirPlay's file on the board.
+	Cover    string
+	Album    string
+	Artists  []string
+	ShowName string
 }
 
 type Settings struct {
-	VolumePercent *int    `json:"volume_percent"`
-	Shuffle       *bool   `json:"shuffle"`
-	Repeat        *string `json:"repeat"`
-}
-
-func Load(path string) (State, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return State{}, err
-	}
-	var state State
-	if err := json.Unmarshal(data, &state); err != nil {
-		return State{}, err
-	}
-	return state, nil
+	// VolumePercent is nil until the source has told it.
+	VolumePercent *int
+	Shuffle       bool
+	Repeat        string
 }
 
 // PositionMS is where the track stands at now, never past its end.
 func (s State) PositionMS(now time.Time) int {
-	if s.Playback.PositionMS == nil {
-		return 0
-	}
-	position := *s.Playback.PositionMS
+	position := s.Playback.PositionMS
 	if s.Playback.IsPlaying && !s.Playback.PositionUpdatedAt.IsZero() {
-		position += int(max(now.Sub(s.Playback.PositionUpdatedAt), 0) / time.Millisecond)
+		passed := max(now.Sub(s.Playback.PositionUpdatedAt), 0)
+		position += int(float64(passed.Milliseconds()) * s.Playback.Speed)
 	}
-	if s.Track != nil && s.Track.DurationMS != nil {
-		position = min(position, *s.Track.DurationMS)
+	if s.Track != nil && s.Track.DurationMS > 0 {
+		position = min(position, s.Track.DurationMS)
 	}
 	return max(position, 0)
 }

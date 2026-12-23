@@ -11,13 +11,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
-// ErrNoSpeaker means the account cannot see BlueRelief: another one has it.
-var ErrNoSpeaker = errors.New("Choose BlueRelief in Spotify first")
+const coverWidth = 300
+
+// ErrNoSpeaker means the account cannot see BlueRelief: another one is signed in there.
+var ErrNoSpeaker = errors.New("BlueRelief is not in your Spotify")
 
 // Refusal is a request that Spotify answered with a reason.
 type Refusal struct {
@@ -130,15 +133,23 @@ type Playlist struct {
 	Tracks  int    `json:"tracks"`
 }
 
-type images []struct {
-	URL string `json:"url"`
+type image struct {
+	URL   string `json:"url"`
+	Width int    `json:"width"`
 }
 
-func (i images) first() string {
-	if len(i) == 0 {
-		return ""
+type images []image
+
+// cover is the smallest that is sharp in a row of a list, else the widest. Of
+// some Spotify does not know the width.
+func (i images) cover() (url string) {
+	slices.SortStableFunc(i, func(a, b image) int { return b.Width - a.Width })
+	for at, image := range i {
+		if at == 0 || image.Width >= coverWidth {
+			url = image.URL
+		}
 	}
-	return i[0].URL
+	return url
 }
 
 // Playlists reads the account's first 200.
@@ -161,7 +172,7 @@ func (c *Client) Playlists(ctx context.Context, device string) ([]Playlist, erro
 		}
 		for _, item := range page.Items {
 			if item != nil {
-				playlists = append(playlists, Playlist{item.URI, item.Name, item.Images.first(), item.Items.Total})
+				playlists = append(playlists, Playlist{item.URI, item.Name, item.Images.cover(), item.Items.Total})
 			}
 		}
 		if page.Next == "" {
@@ -208,7 +219,7 @@ func (c *Client) Recent(ctx context.Context, device string) ([]Track, error) {
 		for _, artist := range item.Track.Artists {
 			artists = append(artists, artist.Name)
 		}
-		tracks = append(tracks, Track{item.Track.URI, item.Track.Name, artists, item.Track.Album.Images.first()})
+		tracks = append(tracks, Track{item.Track.URI, item.Track.Name, artists, item.Track.Album.Images.cover()})
 	}
 	return tracks, nil
 }

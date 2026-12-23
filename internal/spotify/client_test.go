@@ -99,7 +99,7 @@ func TestLibraryLists(t *testing.T) {
 		case "/me/playlists?limit=50&offset=0":
 			io.WriteString(w, `{"next": "more", "items": [null, {"uri": "p1", "name": "One", "images": null, "items": {"total": 3}}]}`)
 		case "/me/playlists?limit=50&offset=50":
-			io.WriteString(w, `{"next": null, "items": [{"uri": "p2", "name": "Two", "images": [{"url": "art"}], "items": {"total": 4}}]}`)
+			io.WriteString(w, `{"next": null, "items": [{"uri": "p2", "name": "Two", "images": [{"url": "art", "width": null}], "items": {"total": 4}}]}`)
 		default:
 			track := `{"track": {"uri": "t1", "name": "Song", "artists": [{"name": "A"}, {"name": "B"}], "album": {"images": [{"url": "art"}]}}}`
 			io.WriteString(w, `{"items": [`+track+`,`+track+`]}`)
@@ -112,5 +112,24 @@ func TestLibraryLists(t *testing.T) {
 	recent, err := client.Recent(context.Background(), "ding")
 	if err != nil || len(recent) != 1 || !slices.Equal(recent[0].Artists, []string{"A", "B"}) {
 		t.Fatalf("recent = %+v, %v", recent, err)
+	}
+}
+
+func TestCoversAreAsLargeAsARowNeeds(t *testing.T) {
+	large, right, small := image{"large", 640}, image{"right", 300}, image{"small", 64}
+	for _, test := range []struct {
+		pictures images
+		want     string
+	}{
+		{images{large, right, small}, "right"},
+		{images{small, right, large}, "right"},
+		{images{large, small}, "large"},
+		{images{small, {"wider", 160}}, "wider"},
+		{images{{"first", 0}, {"second", 0}}, "first"},
+		{nil, ""},
+	} {
+		if got := test.pictures.cover(); got != test.want {
+			t.Errorf("%v: %q, want %q", test.pictures, got, test.want)
+		}
 	}
 }

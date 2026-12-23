@@ -115,6 +115,43 @@ func TestSignInRefreshAndRevocation(t *testing.T) {
 	}
 }
 
+func TestAConnectionEnds180DaysAfterTheSignIn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accounts.json")
+	fake := &spotify{status: 200, reply: map[string]any{"access_token": "a1", "refresh_token": "r1", "expires_in": 3600}}
+	store := open(t, path, fake)
+	signIn(t, store, "phone")
+	if account, _ := store.Of("phone"); account.Until != time.Now().AddDate(0, 0, 180).Format(time.DateOnly) {
+		t.Fatalf("signed in just now, until %q", account.Until)
+	}
+
+	began := store.records["phone"]
+	began.AuthorizedAt = time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	store.records["phone"] = began
+	// Neither a refresh nor a new refresh token prolongs it, and it outlives a restart.
+	held := "a1"
+	for _, reply := range []map[string]any{
+		{"access_token": "a2", "expires_in": 3600},
+		{"access_token": "a3", "refresh_token": "r2", "expires_in": 3600},
+	} {
+		fake.reply = reply
+		fresh, err := store.AccessToken(context.Background(), "phone", held)
+		if err != nil || fresh != reply["access_token"] {
+			t.Fatalf("refresh: %q, %v", fresh, err)
+		}
+		held = fresh
+		store = open(t, path, fake)
+		if account, _ := store.Of("phone"); account.Until != "2027-06-20" {
+			t.Fatalf("after a refresh: until %q", account.Until)
+		}
+	}
+
+	began.AuthorizedAt = time.Time{}
+	store.records["phone"] = began
+	if account, _ := store.Of("phone"); account != (Account{ID: "user-1", Name: "Guest"}) {
+		t.Fatalf("connected before the day was kept: %+v", account)
+	}
+}
+
 func TestKeepAndExpiry(t *testing.T) {
 	fake := &spotify{status: 200, reply: map[string]any{"access_token": "a", "refresh_token": "r", "expires_in": 3600}}
 	store := open(t, filepath.Join(t.TempDir(), "accounts.json"), fake)

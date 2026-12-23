@@ -22,14 +22,14 @@ Incandenza's `docs/devices.md`; `hub/devices.py` there puts the file here.
 
 | Route | Does |
 |---|---|
-| `GET /v1/player` | source, whose it is (`person`), track, position, volume, shuffle, repeat; `ready` when the caller's own Spotify is signed in on the speaker |
-| `GET /v1/events` | the same as `player` events, on every change |
-| `POST /v1/speaker` | gives the speaker to the caller's own Spotify and has it play; `{"choose": true}` when they first have to choose BlueRelief in Spotify |
-| `POST /v1/player/{play,pause,next,previous}` | `play` takes `{"context": uri}` or `{"tracks": [uri]}` to start something |
+| `GET /v1/player` | source, whose it is (`person`) or which phone sends it (`sender`), track, position and its `speed`, volume, shuffle, repeat; `ready` when the caller's own Spotify is signed in on the speaker |
+| `GET /v1/events` | the same as `player` events, whenever what a phone shows by itself is no longer right |
+| `POST /v1/speaker` | gives the speaker to the caller's own Spotify, and answers once it plays there: what they last had, or else their recent songs; `{"choose": true}` when they first have to choose BlueRelief in Spotify |
+| `POST /v1/player/{play,pause,next,previous}` | `play` takes `{"context": uri}` or `{"tracks": [uri]}` to start something, which gives the caller the speaker |
 | `POST /v1/player/{volume,seek,shuffle,repeat}` | `{"percent"}`, `{"position_ms"}`, `{"on"}`, `{"mode": "off"\|"context"\|"track"}` |
 | `GET /v1/library/{playlists,recent}` | the caller's own |
 | `GET /v1/artwork` | AirPlay's current cover |
-| `GET`, `POST`, `DELETE /v1/account`, `POST /v1/account/login` | the caller's Spotify account |
+| `GET`, `POST`, `DELETE /v1/account`, `POST /v1/account/login` | the caller's Spotify account, and the day it has to be connected again (`until`) |
 | `POST /v1/account/token` | the caller's Spotify access token, for Incandenza's DJ; `{"refused"}` names one Spotify turned down |
 
 `BlueReliefClient/` is that wire in Swift, and the only thing that speaks it.
@@ -45,13 +45,17 @@ any other it picks.
 
 **Accounts.** Connecting one in the app is for that person's playlists and for
 Incandenza's DJ, which plays and keeps songs as them:
-`/var/lib/BlueRelief/accounts.json` holds the accounts by device key name. An
-account connected before a permission was added to `scopes` has to connect again.
+`/var/lib/BlueRelief/accounts.json` holds the accounts by device key name. Spotify
+ends each connection after 180 days. An account connected before a permission was
+added to `scopes` has to connect again.
 
-**One source at a time.** When AirPlay or someone's Spotify starts playing, the
-server pauses the others. Anyone with a device key can pause, skip and turn up
-what plays. Someone else's Spotify that is paused is out of the way: the caller
-sees their own.
+**One source at a time.** When music sounds from AirPlay or someone's Spotify, the
+server pauses the others; choosing BlueRelief with a paused song stops nobody.
+Anyone with a device key can pause, skip and turn up what plays. Someone else's
+Spotify that is paused is out of the way: the caller sees their own.
+
+**One level.** Every Spotify has a volume of its own, and sends it along when it
+takes the speaker. The server sets it back to the level the speaker has.
 
 ## Deploy
 

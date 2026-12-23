@@ -8,9 +8,13 @@ import Testing
         {"source":"spotify","person":"ding","ready":false,"is_playing":true,"position_ms":30000,"volume":72,"shuffle":true,"repeat":"context",\
         "track":{"id":"t1","title":"Song","artists":["A"],"album":"Album","duration_ms":60000,"artwork":"https://art"}}
         """
+    private static let podcast = """
+        {"source":"spotify","person":"ding","ready":false,"is_playing":true,"position_ms":1000,"speed":1.5,"shuffle":false,"repeat":"off",\
+        "track":{"id":"e1","title":"Episode","artists":["Show"],"duration_ms":3600000}}
+        """
     private static let airplay = """
-        {"source":"airplay","ready":false,"is_playing":true,"position_ms":0,"volume":50,"shuffle":false,"repeat":"off",\
-        "track":{"id":"airplay:1","title":"Cast","artists":[],"artwork":"/v1/artwork?rev=1"}}
+        {"source":"airplay","sender":"Phone","ready":false,"is_playing":true,"position_ms":0,"volume":50,"shuffle":false,"repeat":"off",\
+        "track":{"id":"airplay:1","title":"Cast","artists":[],"artwork":"/v1/artwork?rev=cover-1.jpg"}}
         """
 
     private func client(_ answer: @escaping @Sendable (URLRequest, Data) -> (Int, String)) -> (BlueReliefClient, String) {
@@ -36,9 +40,15 @@ import Testing
         player.seek(to: 5)
         #expect(player.position(at: .now) == 5)
 
+        let podcast = try JSONDecoder().decode(Player.self, from: Data(Self.podcast.utf8))
+        #expect(abs(podcast.position(at: .now.addingTimeInterval(10)) - 16) < 1)
+
+        let airplay = try JSONDecoder().decode(Player.self, from: Data(Self.airplay.utf8))
+        #expect(airplay.source == .airplay && airplay.sender == "Phone" && airplay.speed == 1)
+
         let idle = try JSONDecoder().decode(
             Player.self, from: Data(#"{"ready":false,"is_playing":false,"position_ms":0,"shuffle":false,"repeat":"off"}"#.utf8))
-        #expect(idle.source == nil && idle.track == nil && idle.volume == nil)
+        #expect(idle.source == nil && idle.track == nil && idle.volume == nil && idle.sender == nil)
     }
 
     @Test func commandsSendWhatTheServerReads() async throws {
@@ -74,7 +84,7 @@ import Testing
             case (_, "/v1/library/playlists"): (200, #"{"playlists":[{"uri":"p","name":"P","artwork":"https://a","tracks":2}]}"#)
             case (_, "/v1/library/recent"): (200, #"{"tracks":[{"uri":"t","name":"T","artists":["A"]}]}"#)
             case ("POST", "/v1/account/login"): (200, #"{"url":"https://accounts.spotify.com/authorize?a=b"}"#)
-            case ("POST", "/v1/account"): (200, #"{"account":{"id":"u","name":"U"}}"#)
+            case ("POST", "/v1/account"): (200, #"{"account":{"id":"u","name":"U","until":"2027-06-20"}}"#)
             default: (200, #"{"account":null}"#)
             }
         }
@@ -85,6 +95,9 @@ import Testing
         #expect(try await client.beginSignIn().host() == "accounts.spotify.com")
         let signedIn = try await client.finishSignIn(URL(string: "incandenza-spotify://callback?code=c&state=s")!)
         #expect(signedIn?.name == "U")
+        #expect(try Calendar.current.dateComponents([.year, .month, .day, .hour], from: #require(signedIn?.until))
+            == DateComponents(year: 2027, month: 6, day: 20, hour: 0))
+        #expect(try JSONDecoder().decode(SpotifyAccount.self, from: Data(#"{"id":"u","name":"U"}"#.utf8)).until == nil)
         #expect(try await client.finishSignIn(URL(string: "incandenza-spotify://callback?error=access_denied&state=s")!) == nil)
         await #expect(throws: BlueReliefError.badResponse) {
             _ = try await client.finishSignIn(URL(string: "incandenza-spotify://callback")!)
@@ -102,7 +115,7 @@ import Testing
         let own = try JSONDecoder().decode(Player.self, from: Data(Self.airplay.utf8)).track!.artwork!
         _ = try await client.artwork(own)
         _ = try await client.artwork(URL(string: "https://covers.example/1")!)
-        #expect(asked.all == ["http://\(host):8085/v1/artwork?rev=1 Bearer secret", "https://covers.example/1 none"])
+        #expect(asked.all == ["http://\(host):8085/v1/artwork?rev=cover-1.jpg Bearer secret", "https://covers.example/1 none"])
     }
 
     @Test func errorsCarryTheServersWords() async throws {

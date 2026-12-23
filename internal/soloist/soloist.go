@@ -25,14 +25,22 @@ var ErrSignedOut = errors.New("Choose BlueRelief in Spotify first")
 // ErrDown means Soloist itself does not answer.
 var ErrDown = errors.New("Spotify is not running on BlueRelief")
 
+// ErrNothing means their Spotify has nothing to go on with.
+var ErrNothing = errors.New("Nothing to resume")
+
 const (
 	retry        = 2 * time.Second
-	startLimit   = 1500 * time.Millisecond
 	commandLimit = 5 * time.Second
 	messageLimit = 1 << 20
+	askLimit     = 3
 )
 
+// quiet is how long a claimed speaker may load nothing before it is asked to play again.
+var quiet = time.Second
+
 type Player struct {
+	// Name is whose it is.
+	Name string
 	// Data is Soloist's --data-dir, where it writes the address of its WebSocket.
 	Data string
 }
@@ -59,7 +67,7 @@ func (p Player) Follow(ctx context.Context, report func(state.State)) {
 	for down := false; ; {
 		err := p.listen(ctx, func(now state.State) {
 			if down {
-				log.Print("Soloist is back")
+				log.Printf("the Soloist of %s is back", p.Name)
 				down = false
 			}
 			report(now)
@@ -68,7 +76,7 @@ func (p Player) Follow(ctx context.Context, report func(state.State)) {
 			return
 		}
 		if !down {
-			log.Printf("lost Soloist: %v", err)
+			log.Printf("lost the Soloist of %s: %v", p.Name, err)
 			down = true
 			report(state.State{})
 		}
@@ -98,10 +106,11 @@ func (p Player) listen(ctx context.Context, report func(state.State)) error {
 	}
 }
 
-// Claim makes the speaker what their Spotify plays on, and has it play. A song
-// that is on elsewhere comes along; where there is nothing to play, it stays quiet.
+// Claim makes the speaker what their Spotify plays on, has it go on with what
+// they last had, and returns once that sounds. A song that comes along from a
+// phone is only loaded when it was paused there, so it is asked to play then.
 func (p Player) Claim(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, commandLimit)
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	conn, err := p.dial(ctx)
 	if err != nil {
@@ -123,33 +132,66 @@ func (p Player) Claim(ctx context.Context) error {
 			}
 		}
 	}()
+	if err := wsjson.Write(ctx, conn, command{Type: "command", Command: "activate"}); err != nil {
+		return ErrDown
+	}
 	var now event
-	for _, asked := range []string{"activate", "play"} {
-		if err := wsjson.Write(ctx, conn, command{Type: "command", Command: asked}); err != nil {
-			return ErrDown
-		}
-		for limit := time.After(startLimit); limit != nil; {
-			select {
-			case next, open := <-heard:
-				if !open {
-					return ErrDown
+	var still <-chan time.Time
+	last, asked := "", 0
+	for {
+		ask := true
+		select {
+		case <-still:
+		case next, open := <-heard:
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !open {
+				return ErrDown
+			}
+			if next.Type == "error" {
+				if err := refusal(next.Message); asked == 0 || errors.Is(err, ErrSignedOut) {
+					return err
 				}
-				if next.Type == "error" {
-					if asked == "play" {
-						return nil
-					}
-					return refusal(next.Message)
-				}
-				now.add(next.event)
-				if on := now.state(); on.Source.Active && on.Playback.IsPlaying {
-					return nil
-				}
-			case <-limit:
-				limit = nil
+				return ErrNothing
+			}
+			now.add(next.event)
+			if !now.active() {
+				continue
+			}
+			if now.sounds {
+				return nil
+			}
+			status := "idle"
+			if now.Status != nil {
+				status = *now.Status
+			}
+			if status == last {
+				continue
+			}
+			// One that loads gets the time it needs.
+			last, ask, still = status, status == "paused", nil
+			if status != "buffering" {
+				still = time.After(quiet)
 			}
 		}
+		if !ask {
+			continue
+		}
+		if asked == askLimit {
+			return ErrNothing
+		}
+		asked++
+		if err := wsjson.Write(ctx, conn, command{Type: "command", Command: "play"}); err != nil {
+			return ErrDown
+		}
+		still = time.After(quiet)
 	}
-	return nil
+}
+
+// Activate makes the speaker what their Spotify plays on, and starts nothing.
+func (p Player) Activate(ctx context.Context) error {
+	return p.command(ctx, command{Command: "activate"})
 }
 
 func (p Player) Play(ctx context.Context) error  { return p.command(ctx, command{Command: "play"}) }
@@ -255,11 +297,16 @@ type event struct {
 		Shuffle bool   `json:"shuffle"`
 		Repeat  string `json:"repeat"`
 	} `json:"options"`
+
+	// sounds is whether music was last heard: buffering, which comes between two
+	// songs and before a paused one that is only loaded, does not change it.
+	sounds bool
 }
 
 type position struct {
-	MS          int   `json:"position_ms"`
-	TimestampMS int64 `json:"timestamp_ms"`
+	MS          int     `json:"position_ms"`
+	TimestampMS int64   `json:"timestamp_ms"`
+	Speed       float64 `json:"speed"`
 }
 
 type entity struct {
@@ -278,7 +325,7 @@ type entity struct {
 		Parent   *link  `json:"parent"`
 		Creators []link `json:"creators"`
 		Playback struct {
-			DurationMS *int `json:"duration_ms"`
+			DurationMS int `json:"duration_ms"`
 		} `json:"playback"`
 	} `json:"decorations"`
 }
@@ -296,6 +343,9 @@ func (e *event) add(next event) (changed bool) {
 	changed = take(&e.Item, next.Item) || changed
 	changed = take(&e.Position, next.Position) || changed
 	changed = take(&e.Options, next.Options) || changed
+	if next.Status != nil && *next.Status != "buffering" {
+		e.sounds = *next.Status == "playing"
+	}
 	return changed
 }
 
@@ -307,23 +357,25 @@ func take[T any](held **T, next *T) bool {
 	return true
 }
 
+func (e event) active() bool { return is(e.LoggedIn) && is(e.IsActive) }
+
 func (e event) state() state.State {
-	now := state.State{Source: state.Source{
-		Kind:     state.Spotify,
-		Active:   is(e.LoggedIn) && is(e.IsActive),
-		SignedIn: is(e.LoggedIn),
-	}}
+	now := state.State{
+		Source:   state.Source{Kind: state.Spotify, Active: e.active(), SignedIn: is(e.LoggedIn)},
+		Playback: state.Playback{Sounds: e.sounds},
+	}
 	if e.Status != nil {
 		// Between two tracks Soloist buffers; the music has not stopped.
 		now.Playback.IsPlaying = *e.Status == "playing" || *e.Status == "buffering"
 	}
 	if e.Position != nil {
-		now.Playback.PositionMS = &e.Position.MS
+		now.Playback.PositionMS = e.Position.MS
 		now.Playback.PositionUpdatedAt = time.UnixMilli(e.Position.TimestampMS)
+		now.Playback.Speed = e.Position.Speed
 	}
 	now.Settings.VolumePercent = e.Volume
 	if e.Options != nil {
-		now.Settings.Shuffle, now.Settings.Repeat = &e.Options.Shuffle, &e.Options.Repeat
+		now.Settings.Shuffle, now.Settings.Repeat = e.Options.Shuffle, e.Options.Repeat
 	}
 	if e.Item != nil && e.Item.URI != "" {
 		now.Track = e.Item.track()
@@ -349,8 +401,8 @@ func (e entity) track() *state.Track {
 		}
 	}
 	for _, cover := range about.Visual.Cover {
-		if track.Covers == nil || cover.Size == "large" {
-			track.Covers = []string{cover.URL}
+		if track.Cover == "" || cover.Size == "large" {
+			track.Cover = cover.URL
 		}
 	}
 	return track

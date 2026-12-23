@@ -27,6 +27,9 @@ const Redirect = "incandenza-spotify://callback"
 
 const loginLifetime = 10 * time.Minute
 
+// lifetimeDays is when Spotify ends a sign-in. Refreshing its tokens does not prolong it.
+const lifetimeDays = 180
+
 var scopes = []string{
 	"user-read-playback-state",
 	"user-modify-playback-state",
@@ -49,6 +52,8 @@ var (
 type Account struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
+	// Until is the day the connection ends, or empty for one made before its day was kept.
+	Until string `json:"until,omitempty"`
 }
 
 type record struct {
@@ -56,6 +61,15 @@ type record struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	ExpiresAt    time.Time `json:"expires_at"`
+	AuthorizedAt time.Time `json:"authorized_at,omitzero"`
+}
+
+func (r record) account() Account {
+	account := r.Account
+	if !r.AuthorizedAt.IsZero() {
+		account.Until = r.AuthorizedAt.AddDate(0, 0, lifetimeDays).Format(time.DateOnly)
+	}
+	return account
 }
 
 type login struct {
@@ -109,7 +123,7 @@ func (s *Store) Of(device string) (Account, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	record, connected := s.records[device]
-	return record.Account, connected
+	return record.account(), connected
 }
 
 // Begin starts a sign-in and returns the Spotify page that asks for it.
@@ -166,9 +180,10 @@ func (s *Store) Finish(ctx context.Context, device, code, state string) (Account
 	if fresh.Account, err = s.profile(ctx, fresh.AccessToken); err != nil {
 		return Account{}, err
 	}
+	fresh.AuthorizedAt = time.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return fresh.Account, s.change(func(records map[string]record) { records[device] = fresh })
+	return fresh.account(), s.change(func(records map[string]record) { records[device] = fresh })
 }
 
 // Remove forgets a device's account.
@@ -227,7 +242,7 @@ func (s *Store) AccessToken(ctx context.Context, device, refused string) (string
 		return "", err
 	}
 	revoked := err != nil
-	fresh.Account = held.Account
+	fresh.Account, fresh.AuthorizedAt = held.Account, held.AuthorizedAt
 	if fresh.RefreshToken == "" {
 		fresh.RefreshToken = held.RefreshToken
 	}
