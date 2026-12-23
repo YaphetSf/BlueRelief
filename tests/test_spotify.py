@@ -35,6 +35,7 @@ SUDO = """#!/bin/sh
 echo "$*" >>"$ASKED"
 """
 RESTART = "systemctl try-restart bluerelief-spotify@*.service"
+UPGRADE = "dist-upgrade"
 
 
 class SignInTests(unittest.TestCase):
@@ -112,13 +113,16 @@ class UpdateTests(unittest.TestCase):
         self.update()
         (self.folder / "asked").unlink()
         self.assertEqual(self.update(), "nothing new\n")
-        self.assertFalse((self.folder / "asked").exists())
+        asked = (self.folder / "asked").read_text()
+        self.assertNotIn(RESTART, asked)
+        self.assertIn(UPGRADE, asked)
 
     def test_it_waits_for_a_song_on_the_speaker(self):
         said = self.update(ding="", sienna='{"is_active": true, "status": "playing"}')
         self.assertEqual(said, "a song is playing; not installed this time\n")
         self.assertEqual((self.folder / "bin" / "soloist").read_text(), "old")
-        self.assertFalse((self.folder / "asked").exists())
+        # Debian's fixes do not.
+        self.assertIn(UPGRADE, (self.folder / "asked").read_text())
 
 
 if __name__ == "__main__":

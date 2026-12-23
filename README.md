@@ -123,6 +123,7 @@ state the board was in when it hung twice in silence.
 | `etc/systemd/journald.conf.d/10-sync.conf` | 10 s journal fsync — the 5 m default drops exactly the window that would explain a hang |
 | `etc/systemd/system/wifi-regdomain.service` | `iw reg set GB` — cfg80211 is built into this kernel, so `modprobe.d` never reaches it and the board boots as regdomain 00 |
 | `etc/NetworkManager/conf.d/20-wifi-powersave.conf` | Broadcom SDIO power save off — it cost 40 ms of median latency and read as a flaky link |
+| `etc/apt/apt.conf.d/20auto-upgrades` | Debian's fixes every morning, from `unattended-upgrades`; the kernel is Radxa's and stays as it is |
 
 `bluerelief-status` reports the first four under **hang guards**; if the board
 hangs again, that is the first thing to read.
@@ -138,7 +139,7 @@ connected and stayed silent.
   in a Debian 13 folder, `/var/lib/soloist/root`.
 - A build stops working 90 days after Spotify made it.
   `bluerelief-spotify-update.timer` installs the newest each morning, unless a
-  song is playing on the speaker.
+  song is playing on the speaker, and Debian's fixes in that folder.
 - One API key serves everyone, and opens only under the device ID it was saved
   with, so all share that too. `/var/lib/soloist/people` holds the sign-ins, which
   come back after a restart.

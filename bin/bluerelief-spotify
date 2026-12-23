@@ -2,7 +2,7 @@
 # bluerelief-spotify — the speaker's Spotify Connect clients, Spotify's own Soloist.
 #
 #   bluerelief-spotify key               save its API key (asks for it, input hidden)
-#   bluerelief-spotify update            install Spotify's newest build
+#   bluerelief-spotify update            install Spotify's newest build, and Debian's fixes
 #   bluerelief-spotify run <person>      what bluerelief-spotify@<person>.service runs
 #   bluerelief-spotify <person> status   and every other `soloist ctl` command: now, trace, pause ...
 #
@@ -116,9 +116,19 @@ update() {
   sudo -n systemctl try-restart 'bluerelief-spotify@*.service'
 }
 
+# Debian's fixes for the folder. A Soloist has them from its next start.
+upgrade() {
+  sudo -n cp /etc/resolv.conf "$base/root/etc/resolv.conf"
+  sudo -n chroot "$base/root" env LC_ALL=C DEBIAN_FRONTEND=noninteractive \
+    sh -c 'apt-get -qq update && apt-get -qqy -o Dpkg::Use-Pty=0 dist-upgrade && apt-get clean'
+}
+
 case "${1:-}" in
   key) soloist "$base/bin" "" setup-api-key --data-dir /data ;;
-  update) update ;;
+  update)
+    update
+    upgrade
+    ;;
   run) run "$2" ;;
   "")
     for person in $(everyone); do

@@ -17,6 +17,7 @@ sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 "$base" "$base/credentials
 if [ ! -d "$base/root" ]; then
   sudo debootstrap --variant=minbase --include=ca-certificates,libpipewire-0.3-0t64,libpipewire-0.3-modules,libpulse0 \
     trixie "$base/root" http://deb.debian.org/debian
+  echo "deb http://deb.debian.org/debian-security trixie-security main" | sudo tee -a "$base/root/etc/apt/sources.list" >/dev/null
   # What bluerelief-spotify binds something to.
   sudo install -d "$base/root/opt/soloist" "$base/root/data" "$base/root/cache"
   sudo touch "$base/root/etc/machine-id"

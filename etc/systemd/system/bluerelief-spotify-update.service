@@ -1,5 +1,5 @@
 [Unit]
-Description=Install Spotify's newest Soloist build
+Description=Install Spotify's newest Soloist build and Debian's fixes for it
 After=network-online.target
 Wants=network-online.target
 

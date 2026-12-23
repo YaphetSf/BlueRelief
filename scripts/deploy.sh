@@ -90,11 +90,15 @@ if sync_file etc/polkit-1/rules.d/49-nm-sudo.rules \
   sudo systemctl try-restart polkit
 fi
 # wifi-regdomain.service runs iw; without the package the board silently stays
-# on regdomain 00.
-if [ ! -x /usr/sbin/iw ]; then
-  echo "  installing iw (wifi-regdomain.service needs it)"
-  sudo apt-get install -y -q iw </dev/null
-fi
+# on regdomain 00. unattended-upgrades installs Debian's fixes.
+for package in iw unattended-upgrades; do
+  if ! dpkg -s "$package" >/dev/null 2>&1; then
+    echo "  installing $package"
+    sudo apt-get -qq update </dev/null
+    sudo DEBIAN_FRONTEND=noninteractive apt-get -qqy install "$package" </dev/null >/dev/null
+  fi
+done
+sync_file etc/apt/apt.conf.d/20auto-upgrades /etc/apt/apt.conf.d/20auto-upgrades 0644 || true
 
 # again <unit>: something it reads has changed, so it is started again below, if it runs.
 restart=
