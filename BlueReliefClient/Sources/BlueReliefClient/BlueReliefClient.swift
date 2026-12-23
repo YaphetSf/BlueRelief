@@ -17,7 +17,7 @@ public enum BlueReliefError: LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .notConfigured: "Not set up"
+        case .notConfigured: "Not connected"
         case .unauthorized: "Request refused"
         case .http(let status, let reason): reason.isEmpty ? "HTTP \(status)" : reason
         case .badResponse: "Unexpected reply"
