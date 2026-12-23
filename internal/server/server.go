@@ -148,9 +148,11 @@ func deviceOf(r *http.Request) string {
 
 func (s *Server) keyed(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		device, known := s.Registry.Verify(r.Header.Get("Authorization"))
+		device, err := s.Registry.Verify(r.Header.Get("Authorization"))
 		switch {
-		case !known:
+		case errors.Is(err, devices.ErrUnreadable):
+			respond(w, http.StatusServiceUnavailable, map[string]string{"detail": "The list of keys cannot be read"})
+		case err != nil:
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			respond(w, http.StatusUnauthorized, map[string]string{"detail": "device key required"})
 		case !device.Allows(service):
@@ -555,7 +557,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				waiting = false
 			case <-ping.C:
 				// A key revoked meanwhile ends its stream.
-				if device, known := s.Registry.Verify(r.Header.Get("Authorization")); !known || !device.Allows(service) {
+				if device, err := s.Registry.Verify(r.Header.Get("Authorization")); errors.Is(err, devices.ErrUnknown) || err == nil && !device.Allows(service) {
 					return
 				}
 				if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil || stream.Flush() != nil {

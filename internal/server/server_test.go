@@ -371,6 +371,16 @@ func TestEveryPathWantsAKeyWithMusic(t *testing.T) {
 	}
 }
 
+func TestARegistryThatCannotBeReadLetsNobodyInAndRevokesNobody(t *testing.T) {
+	r := playing(t, "ding")
+	write(t, filepath.Join(filepath.Dir(r.cover), "devices.toml"), "[[device]\n")
+	for _, key := range []string{"", "owner", "stranger"} {
+		if status, body := r.ask(key, "GET", "/v1/player", ""); status != 503 || body != `{"detail":"The list of keys cannot be read"}` {
+			t.Errorf("%q: %d %s", key, status, body)
+		}
+	}
+}
+
 func TestPlayerShowsTheSource(t *testing.T) {
 	r := playing(t, "ding")
 	_, body := r.ask("visitor", "GET", "/v1/player", "")

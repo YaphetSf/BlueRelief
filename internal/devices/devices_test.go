@@ -32,8 +32,8 @@ func write(t *testing.T, path, text string, modified time.Time) {
 func TestVerifyFollowsTheRegistry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "devices.toml")
 	registry := NewRegistry(path)
-	if _, known := registry.Verify("Bearer one"); known {
-		t.Fatal("a missing registry let a key in")
+	if _, err := registry.Verify("Bearer one"); err != ErrUnreadable {
+		t.Fatalf("a missing registry: %v", err)
 	}
 
 	start := time.Now().Add(-time.Hour)
@@ -41,34 +41,34 @@ func TestVerifyFollowsTheRegistry(t *testing.T) {
 		entry(`"\U0001f3b5 guest"`, "two", "admin = false\nservices = [\"home\", \"music\"]")+"\n"+
 		entry(`"plain"`, "three", "admin = false"), start)
 
-	owner, known := registry.Verify("Bearer one")
-	if !known || owner.Name != "ding" || !owner.Allows("music") {
-		t.Fatalf("owner = %+v, %v", owner, known)
+	owner, err := registry.Verify("Bearer one")
+	if err != nil || owner.Name != "ding" || !owner.Allows("music") {
+		t.Fatalf("owner = %+v, %v", owner, err)
 	}
-	guest, known := registry.Verify("bearer two")
-	if !known || guest.Name != "\U0001f3b5 guest" || !guest.Allows("music") || guest.Allows("chat") {
-		t.Fatalf("guest = %+v, %v", guest, known)
+	guest, err := registry.Verify("bearer two")
+	if err != nil || guest.Name != "\U0001f3b5 guest" || !guest.Allows("music") || guest.Allows("chat") {
+		t.Fatalf("guest = %+v, %v", guest, err)
 	}
-	if plain, known := registry.Verify("Bearer three"); !known || plain.Allows("music") {
-		t.Fatalf("plain = %+v, %v", plain, known)
+	if plain, err := registry.Verify("Bearer three"); err != nil || plain.Allows("music") {
+		t.Fatalf("plain = %+v, %v", plain, err)
 	}
 	for _, header := range []string{"", "one", "Basic one", "Bearer", "Bearer  one", "Bearer one ", "Bearer four"} {
-		if _, known := registry.Verify(header); known {
-			t.Errorf("%q was let in", header)
+		if _, err := registry.Verify(header); err != ErrUnknown {
+			t.Errorf("%q: %v", header, err)
 		}
 	}
 
 	write(t, path, entry(`"ding"`, "four", "admin = true"), start.Add(time.Minute))
-	if _, known := registry.Verify("Bearer one"); known {
-		t.Fatal("a revoked key still works")
+	if _, err := registry.Verify("Bearer one"); err != ErrUnknown {
+		t.Fatalf("a revoked key: %v", err)
 	}
 	if names, err := registry.Names(); err != nil || len(names) != 1 || names[0] != "ding" {
 		t.Fatalf("names = %v, %v", names, err)
 	}
 
 	write(t, path, "[[device]]\nname = ding\n", start.Add(2*time.Minute))
-	if _, known := registry.Verify("Bearer four"); known {
-		t.Fatal("a broken registry let a key in")
+	if _, err := registry.Verify("Bearer four"); err != ErrUnreadable {
+		t.Fatalf("a broken registry: %v", err)
 	}
 	if _, err := registry.Names(); err == nil {
 		t.Fatal("a broken registry listed names")

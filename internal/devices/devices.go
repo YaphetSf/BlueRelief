@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"regexp"
 	"slices"
@@ -33,8 +32,14 @@ type stamp struct {
 	size     int64
 }
 
-// Registry rereads its file whenever it changes. While the file cannot be read
-// or understood it knows no device, so every key is refused.
+// Why a key does not get in. While the registry cannot be read or understood
+// nobody does, and nobody is told that their key is gone.
+var (
+	ErrUnknown    = errors.New("unknown device key")
+	ErrUnreadable = errors.New("the device registry cannot be read")
+)
+
+// Registry rereads its file whenever it changes.
 type Registry struct {
 	path string
 
@@ -70,26 +75,29 @@ func (r *Registry) reload() {
 }
 
 // Verify returns the device an Authorization header's key belongs to.
-func (r *Registry) Verify(authorization string) (Device, bool) {
-	scheme, key, _ := strings.Cut(authorization, " ")
-	if !strings.EqualFold(scheme, "bearer") || key == "" || strings.TrimSpace(key) != key {
-		return Device{}, false
-	}
-	digest := sha256.Sum256([]byte(key))
+func (r *Registry) Verify(authorization string) (Device, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reload()
+	if r.stamp == nil {
+		return Device{}, ErrUnreadable
+	}
+	scheme, key, _ := strings.Cut(authorization, " ")
+	digest := sha256.Sum256([]byte(key))
 	device, known := r.devices[hex.EncodeToString(digest[:])]
-	return device, known
+	if !strings.EqualFold(scheme, "bearer") || !known {
+		return Device{}, ErrUnknown
+	}
+	return device, nil
 }
 
-// Names lists the registered devices, or fails while the registry is unreadable.
+// Names lists the registered devices.
 func (r *Registry) Names() ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reload()
 	if r.stamp == nil {
-		return nil, fs.ErrInvalid
+		return nil, ErrUnreadable
 	}
 	names := make([]string, 0, len(r.devices))
 	for _, device := range r.devices {
