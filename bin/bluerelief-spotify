@@ -7,7 +7,8 @@
 #   bluerelief-spotify <person> status   and every other `soloist ctl` command: now, trace, pause ...
 #
 # Soloist holds one sign-in, so everyone in SPOTIFY_PEOPLE has one of their own,
-# all of them called BlueRelief and signed in for good.
+# all of them called BlueRelief and signed in for good. An account that has one
+# is signed out of any other it picks, which then waits for its own person again.
 #
 # It needs a newer glibc than the board's Debian 12 has, so it runs in a
 # Debian 13 folder. scripts/install-soloist.sh makes that once.
@@ -16,11 +17,11 @@
 #                   /bin               Soloist
 #                   /credentials       the API key, which only opens with the
 #                   /device_id         device ID it was saved under
-#                   /people/<person>   sign-in and cache
+#                   /people/<person>   sign-in and cache, and whose account it is
 
 set -eu
 
-base=/var/lib/soloist
+base=${BLUERELIEF_SOLOIST:-/var/lib/soloist}
 url=https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
 
 # soloist <folder with the program> <person, or ""> <arguments>
@@ -53,12 +54,39 @@ soloist() {
 }
 
 ctl() {
-  person=$1
+  person=${1:?}
   shift
   soloist "$base/bin" "$person" ctl "$@"
 }
 
 everyone() { ls "$base/people"; }
+
+# run <person>: their Soloist, until it ends.
+run() {
+  person=${1:?}
+  home=$base/people/$person
+  rm -f "$home/account"
+  # bluerelief-server finds the port in the data folder.
+  soloist "$base/bin" "$person" --device-name "${SPOTIFY_DEVICE_NAME:-BlueRelief}" --cache-dir /cache \
+    --cache-size 1024 --ws 127.0.0.1:0 --volume-normalization normal 2>&1 | {
+    second=
+    while IFS= read -r line; do
+      echo "$line"
+      case $line in *": logged in as "*) ;; *) continue ;; esac
+      echo "${line##* }" >"$home/account"
+      for other in $(everyone); do
+        if [ "$other" != "$person" ] && cmp -s "$home/account" "$base/people/$other/account"; then
+          echo "that account has BlueRelief as $other already; signing it out here"
+          second=yes
+          kill "$(cat "$home/data/soloist.pid")"
+        fi
+      done
+    done
+    if [ -n "$second" ]; then
+      rm -rf "$home"
+    fi
+  }
+}
 
 # Builds stop working 90 days after Spotify makes them. Restarting takes a few
 # seconds and keeps the sign-ins, but would cut off a song.
@@ -93,16 +121,18 @@ update() {
 case "${1:-}" in
   key) soloist "$base/bin" "" setup-api-key --data-dir /data ;;
   update) update ;;
-  run)
-    # bluerelief-server finds the port in the data folder.
-    soloist "$base/bin" "$2" --device-name "${SPOTIFY_DEVICE_NAME:-BlueRelief}" --cache-dir /cache \
-      --cache-size 1024 --ws 127.0.0.1:0 --volume-normalization normal
-    ;;
+  run) run "$2" ;;
   "")
     for person in $(everyone); do
       echo "$person"
       ctl "$person" status || true
     done
     ;;
-  *) ctl "$@" ;;
+  *)
+    if [ ! -d "$base/people/$1" ]; then
+      echo "bluerelief-spotify: no $1 here, only" $(everyone) >&2
+      exit 1
+    fi
+    ctl "$@"
+    ;;
 esac

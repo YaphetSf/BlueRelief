@@ -63,6 +63,17 @@ func (c *calls) take() string {
 	return made
 }
 
+func (c *calls) until(t *testing.T, want string) {
+	t.Helper()
+	var made string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if made += c.take(); made == want {
+			return
+		}
+	}
+	t.Fatalf("calls = %q, want %q", made, want)
+}
+
 type fakeAirPlay struct{ *calls }
 
 func (f fakeAirPlay) Play(context.Context) error     { return f.add("airplay play") }
@@ -112,7 +123,9 @@ type rig struct {
 	server *Server
 	http   *httptest.Server
 	calls  *calls
-	states map[string]chan state.State
+	// network is who was put on the home network, or taken off it.
+	network *calls
+	states  map[string]chan state.State
 }
 
 func write(t *testing.T, path, text string) {
@@ -135,7 +148,7 @@ func registered(name, key, rest string) string {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	folder := t.TempDir()
-	made := &calls{}
+	made, network := &calls{}, &calls{}
 	states := map[string]chan state.State{"ding": make(chan state.State), "guest": make(chan state.State)}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -176,10 +189,7 @@ func newRig(t *testing.T) *rig {
 			"guest": fakeSpeaker{made, "guest's", states["guest"]},
 		},
 		Reveal: func(_ context.Context, person string, on bool) error {
-			if !on {
-				return nil // everyone is hidden to begin with
-			}
-			return made.add("reveal " + person)
+			return network.add(fmt.Sprint(person, " ", on))
 		},
 		AirPlay:     fakeAirPlay{made},
 		Library:     spotify.NewClientAt(api.URL, store, "BlueRelief"),
@@ -190,7 +200,7 @@ func newRig(t *testing.T) *rig {
 	served := httptest.NewServer(music.Handler(ctx))
 	go music.Watch(ctx)
 	t.Cleanup(func() { cancel(); served.Close() })
-	return &rig{t, music, served, made, states}
+	return &rig{t, music, served, made, network, states}
 }
 
 // playing is a rig whose speaker one source has: AirPlay, or a person's Spotify.
@@ -242,13 +252,7 @@ func (r *rig) ask(key, method, path, body string) (int, string) {
 
 func (r *rig) until(want string) {
 	r.t.Helper()
-	var made string
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if made += r.calls.take(); made == want {
-			return
-		}
-	}
-	r.t.Fatalf("calls = %q, want %q", made, want)
+	r.calls.until(r.t, want)
 }
 
 func TestEveryPathWantsAKeyWithMusic(t *testing.T) {
@@ -430,23 +434,36 @@ func TestClaimingTheSpeaker(t *testing.T) {
 		t.Errorf("claim: %d %s", status, body)
 	}
 	r.until("ding's claim")
-	// Not signed in on the speaker: shown to their phone until they pick it there, and theirs from then on.
+	// Not signed in on the speaker: they choose it in Spotify.
 	if status, body := r.ask("visitor", "POST", "/v1/speaker", ""); status != 200 || body != `{"choose":true}` {
 		t.Errorf("first claim: %d %s", status, body)
 	}
-	r.until("reveal guest")
-	signedIn := state.State{Source: state.Source{Kind: state.Spotify, SignedIn: true}}
-	r.states["guest"] <- signedIn
-	r.until("guest's claim")
-	r.states["guest"] <- state.State{}
-	r.states["guest"] <- signedIn
-	time.Sleep(50 * time.Millisecond)
 	if made := r.calls.take(); made != "" {
-		t.Errorf("a sign-in nobody asked for made %q", made)
+		t.Errorf("first claim made %q", made)
 	}
 	if status, _ := r.ask("newcomer", "POST", "/v1/speaker", ""); status != 409 {
 		t.Errorf("newcomer's claim: %d", status)
 	}
+}
+
+func TestASpotifyNobodyIsSignedInToIsOnTheNetwork(t *testing.T) {
+	r := newRig(t)
+	free := state.State{Source: state.Source{Kind: state.Spotify}}
+	signedIn := state.State{Source: state.Source{Kind: state.Spotify, SignedIn: true}}
+	r.states["guest"] <- free
+	r.network.until(t, "guest true")
+	// However long it takes, and whatever they ask for meanwhile.
+	r.ask("visitor", "POST", "/v1/speaker", "")
+	r.states["guest"] <- free
+	r.states["guest"] <- signedIn
+	r.network.until(t, "guest false")
+	// A Soloist that restarts is still signed in, and one that lost its sign-in is free again.
+	r.states["guest"] <- state.State{}
+	r.states["guest"] <- signedIn
+	r.states["guest"] <- free
+	r.network.until(t, "guest true")
+	r.spotify(signedIn)
+	r.network.until(t, "ding false")
 }
 
 func TestEventsFollowTheSpeaker(t *testing.T) {

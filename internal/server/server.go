@@ -27,8 +27,7 @@ const (
 	pingInterval = 15 * time.Second
 	bodyLimit    = 64 << 10
 	artworkPath  = "/v1/artwork"
-	// How long someone has to pick BlueRelief in Spotify once they are asked to.
-	choosing = 10 * time.Minute
+	revealLimit  = 10 * time.Second
 )
 
 // Transport is what both sources can do.
@@ -57,8 +56,7 @@ type Server struct {
 	Accounts *accounts.Store
 	// Speakers is everyone's own Spotify on the speaker, by device key name.
 	Speakers map[string]Speaker
-	// Reveal lets the phones on the network find a person's speaker, so that it
-	// can be picked and signed in, or hides it again.
+	// Reveal lets the phones at home find a person's Spotify on the network, or not.
 	Reveal  func(ctx context.Context, person string, on bool) error
 	AirPlay Transport
 	// Library is each person's own Spotify, and starts what they pick from it.
@@ -71,9 +69,7 @@ type Server struct {
 	// sources is what AirPlay and each person's Spotify do, by state.AirPlay or the person.
 	sources map[string]state.State
 	// holder is the source that has the speaker, or "".
-	holder string
-	// asked is who is to pick BlueRelief in Spotify, and since when.
-	asked    map[string]time.Time
+	holder   string
 	changed  chan struct{}
 	stopping chan struct{}
 }
@@ -84,7 +80,6 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 	s.stopping = make(chan struct{})
 	context.AfterFunc(ctx, func() { close(s.stopping) })
 	s.sources = map[string]state.State{}
-	s.asked = map[string]time.Time{}
 
 	mux := http.NewServeMux()
 	handle := func(pattern string, answer func(*http.Request, string) (any, error)) {
@@ -154,12 +149,10 @@ func (s *Server) Watch(ctx context.Context) {
 		}
 	}
 	for person, speaker := range s.Speakers {
-		s.reveal(ctx, person, false)
+		reveal := s.reveal(ctx, person)
 		go speaker.Follow(ctx, func(now state.State) {
 			take(person, now)
-			if now.Source.SignedIn && s.chosen(person) {
-				go s.settle(ctx, person)
-			}
+			reveal(now)
 		})
 	}
 	ticker := time.NewTicker(pollInterval)
@@ -172,9 +165,6 @@ func (s *Server) Watch(ctx context.Context) {
 				last = info
 				take(state.AirPlay, now)
 			}
-		}
-		for _, person := range s.late() {
-			s.reveal(ctx, person, false)
 		}
 		select {
 		case <-ctx.Done():
@@ -222,8 +212,8 @@ func (s *Server) control(source string) Transport {
 	return s.Speakers[source]
 }
 
-// claim gives the speaker to the caller's own Spotify. One that is not signed in
-// there yet is shown to their phone, and claims the speaker once they pick it.
+// claim gives the speaker to the caller's own Spotify. Until that is signed in
+// here they choose BlueRelief in Spotify, which does the same.
 func (s *Server) claim(r *http.Request, caller string) (any, error) {
 	speaker, has := s.Speakers[caller]
 	if !has {
@@ -231,49 +221,30 @@ func (s *Server) claim(r *http.Request, caller string) (any, error) {
 	}
 	s.mu.Lock()
 	signedIn := s.sources[caller].Source.SignedIn
-	if !signedIn {
-		s.asked[caller] = time.Now()
-	}
 	s.mu.Unlock()
-	if signedIn {
-		return map[string]bool{"choose": false}, speaker.Claim(r.Context())
+	if !signedIn {
+		return map[string]bool{"choose": true}, nil
 	}
-	s.reveal(r.Context(), caller, true)
-	return map[string]bool{"choose": true}, nil
+	return map[string]bool{"choose": false}, speaker.Claim(r.Context())
 }
 
-// chosen says whether a person who has just signed in was asked to.
-func (s *Server) chosen(person string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, asked := s.asked[person]
-	delete(s.asked, person)
-	return asked
-}
-
-// late takes back what was asked of those who never picked it.
-func (s *Server) late() (people []string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for person, since := range s.asked {
-		if time.Since(since) > choosing {
-			delete(s.asked, person)
-			people = append(people, person)
+// reveal keeps a person's Spotify on the home network for as long as nobody is
+// signed in to it, so they can always choose it. Signed in, it is in their own
+// Spotify's list of devices instead: every BlueRelief has the same name and
+// device ID, and a phone that finds two on the network cannot tell them apart.
+func (s *Server) reveal(ctx context.Context, person string) func(now state.State) {
+	known, signedIn := false, false
+	return func(now state.State) {
+		// One that is down does not say.
+		if now.Source.Kind != state.Spotify || known && signedIn == now.Source.SignedIn {
+			return
 		}
-	}
-	return people
-}
-
-func (s *Server) settle(ctx context.Context, person string) {
-	s.reveal(ctx, person, false)
-	if err := s.Speakers[person].Claim(ctx); err != nil {
-		log.Printf("%s signed in, but does not play: %v", person, err)
-	}
-}
-
-func (s *Server) reveal(ctx context.Context, person string, on bool) {
-	if err := s.Reveal(ctx, person, on); err != nil {
-		log.Printf("could not show or hide the speaker of %s: %v", person, err)
+		known, signedIn = true, now.Source.SignedIn
+		ctx, cancel := context.WithTimeout(ctx, revealLimit)
+		defer cancel()
+		if err := s.Reveal(ctx, person, !signedIn); err != nil {
+			log.Printf("could not show or hide the speaker of %s: %v", person, err)
+		}
 	}
 }
 

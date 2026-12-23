@@ -86,9 +86,9 @@ public final class BlueReliefClient: Sendable {
         }
     }
 
-    /// Gives the speaker to the person's own Spotify and has it play. False when they
-    /// have yet to choose BlueRelief in the Spotify app, on the home Wi-Fi: once they
-    /// do, it plays, and is signed in for good.
+    /// Gives the speaker to the person's own Spotify and has it play. False when that
+    /// is not signed in there yet: they choose BlueRelief in the Spotify app, on the
+    /// home Wi-Fi, once and for good.
     public func claimSpeaker() async throws -> Bool {
         struct Reply: Decodable { let choose: Bool }
         return try await !send(request("speaker", method: "POST"), as: Reply.self).choose

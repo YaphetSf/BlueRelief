@@ -36,10 +36,12 @@ Incandenza's `docs/devices.md`; `hub/devices.py` there puts the file here.
 
 **A Spotify each.** Everyone in `SPOTIFY_PEOPLE` has a Soloist of their own, all
 called BlueRelief, each signed in to its person's account for good, so nobody has
-to hand the speaker over. Spotify signs one in only when BlueRelief is chosen in
-its app on the same network, once: the first `POST /v1/speaker` lets the home
-network see that person's Soloist, and hides it again once they have. Hidden, it
-is in its own account's list of devices only.
+to hand the speaker over. Spotify signs one in when BlueRelief is chosen in its
+app on the home Wi-Fi, once. Until then that Soloist is on the network for as long
+as it takes. From then on it is off the network and in its own account's list of
+devices, at home and away: they all have one name and one device ID, and a phone
+that finds two cannot tell them apart. An account that has one is signed out of
+any other it picks.
 
 **Accounts.** Connecting one in the app is for that person's playlists and for
 Incandenza's DJ, which plays and keeps songs as them:
@@ -149,7 +151,8 @@ under User Management can connect. Then
 ```sh
 ./scripts/install-soloist.sh
 bin/bluerelief-spotify key     # "Spotify Soloist API Key" in the dashboard, Premium
-sudo bin/bluerelief-config SPOTIFY_PEOPLE "ding sienna"
+sudo bin/bluerelief-config SPOTIFY_PEOPLE ding            # ding chooses BlueRelief in Spotify
+sudo bin/bluerelief-config SPOTIFY_PEOPLE "ding sienna"   # then she does
 ```
 
 **AirPlay** — before the first deploy:

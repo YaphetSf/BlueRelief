@@ -77,8 +77,7 @@ func main() {
 	}
 }
 
-// reveal lifts the unit's own IPAddressDeny=, which keeps the home network from
-// one person's Soloist, or puts it back.
+// reveal lets the home network and one person's Soloist reach each other, or not.
 func reveal(ctx context.Context, person string, on bool) error {
 	command := []string{"-n", "systemctl", "set-property", "--runtime", "bluerelief-spotify@" + person + ".service"}
 	if on {
