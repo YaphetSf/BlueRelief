@@ -54,7 +54,7 @@ conf_on() {
 switch_for() {
   case "$1" in
     bluerelief-spotify@*)      echo SPOTIFY ;;
-    shairport-sync|bluerelief-airplay-bridge) echo AIRPLAY ;;
+    nqptp|shairport-sync)      echo AIRPLAY ;;
     *) echo "" ;;
   esac
 }
@@ -78,8 +78,7 @@ echo
 bold "services"
 speakers=$(for person in $(conf_get SPOTIFY_PEOPLE); do echo "bluerelief-spotify@$person"; done)
 # shellcheck disable=SC2086
-for svc in $speakers shairport-sync bluerelief-server bluerelief-airplay-bridge \
-           bluerelief-spotify-update.timer; do
+for svc in $speakers nqptp shairport-sync bluerelief-server bluerelief-spotify-update.timer; do
   key=$(switch_for "$svc")
   if [ -n "$key" ] && ! conf_on "$key"; then
     off "$svc — off ($key=off)"
@@ -219,7 +218,7 @@ echo
 bold "recent logs (only for non-active services)"
 shown=0
 # shellcheck disable=SC2086
-for svc in bluerelief-server bluerelief-airplay-bridge shairport-sync $speakers; do
+for svc in bluerelief-server nqptp shairport-sync $speakers; do
   key=$(switch_for "$svc")
   if [ -n "$key" ] && ! conf_on "$key"; then
     continue

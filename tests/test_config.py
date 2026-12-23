@@ -52,7 +52,7 @@ class ConfigTests(unittest.TestCase):
             f"disable --now {spotify('sienna')}",
             f"enable {spotify('ding', 'guest')}",
             f"start {spotify('ding', 'guest')}",
-            "start shairport-sync.service bluerelief-airplay-bridge.service",
+            "start nqptp.service shairport-sync.service",
             "try-restart bluerelief-server.service",
         ])
 
@@ -60,7 +60,7 @@ class ConfigTests(unittest.TestCase):
         self.file.write_text("SPOTIFY_PEOPLE=\n")
         self.config("apply", loaded=spotify("ding"))
         self.assertEqual(self.asked.read_text().splitlines()[:2],
-                         [f"disable --now {spotify('ding')}", "start shairport-sync.service bluerelief-airplay-bridge.service"])
+                         [f"disable --now {spotify('ding')}", "start nqptp.service shairport-sync.service"])
 
     def test_a_switch_leaves_people_enabled(self):
         self.config("SPOTIFY", "off", loaded=spotify("ding", "sienna"))

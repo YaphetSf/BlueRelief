@@ -43,6 +43,8 @@ git checkout -B "$branch" "origin/$branch"
 
 echo "Building bluerelief-server..."
 go build ./cmd/bluerelief-server
+# This script arrives on stdin, so nothing it runs may read that.
+./scripts/install-shairport.sh </dev/null
 
 # Returns 0 if it actually installed, 1 if dst already matched src.
 sync_file() {
@@ -109,44 +111,25 @@ if sync_file bluerelief-server /usr/local/bin/bluerelief-server 0755; then
 fi
 for f in bin/*; do
   name=$(basename "$f")
-  if sync_file "$f" "/usr/local/bin/$name" 0755; then
-    case "$name" in
-      bluerelief-spotify) again 'bluerelief-spotify@*.service' ;;
-      airplay-event) again bluerelief-airplay-bridge.service ;;
-    esac
+  if sync_file "$f" "/usr/local/bin/$name" 0755 && [ "$name" = bluerelief-spotify ]; then
+    again 'bluerelief-spotify@*.service'
   fi
 done
 
 echo "Syncing systemd units..."
-for unit in etc/systemd/system/*.service etc/systemd/system/*.timer; do
+for unit in etc/systemd/system/*; do
   name=$(basename "$unit")
   if sync_file "$unit" "/etc/systemd/system/$name" 0644; then
     case "$name" in
       bluerelief-spotify@.service) again 'bluerelief-spotify@*.service' ;;
-      bluerelief-server.service | bluerelief-airplay-bridge.service) again "$name" ;;
+      bluerelief-server.service | nqptp.service | shairport-sync.service) again "$name" ;;
     esac
   fi
 done
-# shairport-sync.service belongs to apt, so its feature switch lives in a
-# drop-in rather than in a unit file we own.
-dropin=etc/systemd/system/shairport-sync.service.d/bluerelief.conf
-if sync_file "$dropin" "/$dropin" 0644; then
-  again shairport-sync.service
-fi
 
 echo "Syncing runtime config..."
-sync_file etc/tmpfiles.d/bluerelief.conf /etc/tmpfiles.d/bluerelief.conf 0644 || true
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/bluerelief.conf
-if sudo test -f /etc/shairport-sync.conf; then
-  shairport_tmp=$(mktemp)
-  sudo cp /etc/shairport-sync.conf "$shairport_tmp"
-  sed -i -E 's|^[[:space:]]*name[[:space:]]*=.*|  name = "BlueRelief AirPlay";|' "$shairport_tmp"
-  sed -i -E 's|^[[:space:]]*pipe_name[[:space:]]*=.*|  pipe_name = "/run/BlueRelief/airplay-metadata";|' "$shairport_tmp"
-  sed -i -E 's|^[[:space:]]*output_device[[:space:]]*=.*|  output_device = "pipewire";|' "$shairport_tmp"
-  if sync_file "$shairport_tmp" /etc/shairport-sync.conf 0644; then
-    again shairport-sync.service
-  fi
-  rm -f "$shairport_tmp"
+if sync_file etc/shairport-sync.conf /etc/shairport-sync.conf 0644; then
+  again shairport-sync.service
 fi
 if sync_file etc/dbus-1/system.d/bluerelief-airplay.conf \
     /etc/dbus-1/system.d/bluerelief-airplay.conf 0644; then
@@ -163,7 +146,8 @@ fi
 sudo systemctl daemon-reload
 sudo systemctl -q enable \
   bluerelief-server.service \
-  bluerelief-airplay-bridge.service \
+  nqptp.service \
+  shairport-sync.service \
   bluerelief-spotify-update.timer \
   bluerelief-bootcause.service \
   wifi-regdomain.service
@@ -185,5 +169,5 @@ sudo systemctl start \
 echo "Applying feature switches..."
 sudo bluerelief-config apply
 
-systemctl list-units --all --no-legend --no-pager 'bluerelief-*' shairport-sync.service
+systemctl list-units --all --no-legend --no-pager 'bluerelief-*' nqptp.service shairport-sync.service
 REMOTE

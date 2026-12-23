@@ -1,0 +1,26 @@
+[Unit]
+Description=BlueRelief as an AirPlay speaker (shairport-sync)
+# It plays through ding's PipeWire, which the lingering user@1001 starts at boot.
+After=network-online.target nqptp.service avahi-daemon.service user@1001.service
+Wants=network-online.target nqptp.service user@1001.service
+Requires=avahi-daemon.service
+# It would go on with the clock of an nqptp that is gone.
+PartOf=nqptp.service
+StartLimitIntervalSec=0
+
+[Service]
+User=ding
+# AIRPLAY= in /etc/BlueRelief/bluerelief.conf.
+ExecCondition=/usr/local/bin/bluerelief-config check AIRPLAY
+ExecStart=/usr/local/bin/shairport-sync
+Environment=XDG_RUNTIME_DIR=/run/user/1001
+# /run/shairport-sync holds the covers, which bluerelief-server shows.
+RuntimeDirectory=shairport-sync
+LimitRTPRIO=5
+# ding may sudo, and it reads what anyone on the network sends.
+NoNewPrivileges=yes
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

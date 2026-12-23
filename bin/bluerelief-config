@@ -32,7 +32,7 @@ TUNABLES="SPOTIFY_CLIENT_ID SPOTIFY_DEVICE_NAME SPOTIFY_PEOPLE"
 units_for() {
     case "$1" in
         SPOTIFY)  for person in $(get SPOTIFY_PEOPLE); do echo "bluerelief-spotify@$person.service"; done ;;
-        AIRPLAY)  echo "shairport-sync.service bluerelief-airplay-bridge.service" ;;
+        AIRPLAY)  echo "nqptp.service shairport-sync.service" ;;
         *)        echo "" ;;
     esac
 }
@@ -40,7 +40,7 @@ units_for() {
 describe() {
     case "$1" in
         SPOTIFY)             echo "Spotify Connect (Spotify Soloist)" ;;
-        AIRPLAY)             echo "AirPlay receiver (shairport-sync + bridge)" ;;
+        AIRPLAY)             echo "AirPlay receiver (shairport-sync)" ;;
         SPOTIFY_CLIENT_ID)   echo "Spotify app that accounts connect to (empty = no libraries)" ;;
         SPOTIFY_DEVICE_NAME) echo "the speaker's name in Spotify" ;;
         SPOTIFY_PEOPLE)      echo "who has a Spotify of their own on the speaker, by device key name" ;;

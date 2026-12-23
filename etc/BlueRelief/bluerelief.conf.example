@@ -36,7 +36,7 @@
 SPOTIFY=on
 
 # AIRPLAY=on|off — AirPlay receiver ("BlueRelief AirPlay") via shairport-sync.
-#   Gates: shairport-sync.service, bluerelief-airplay-bridge.service
+#   Gates: shairport-sync.service, nqptp.service
 AIRPLAY=on
 
 # SPOTIFY_CLIENT_ID — the Spotify app people connect their accounts to (PKCE,

@@ -1,0 +1,17 @@
+[Unit]
+Description=The clock that AirPlay 2 keeps time by (nqptp)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# AIRPLAY= in /etc/BlueRelief/bluerelief.conf.
+ExecCondition=/usr/local/bin/bluerelief-config check AIRPLAY
+ExecStart=/usr/local/bin/nqptp
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+LimitRTPRIO=6
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

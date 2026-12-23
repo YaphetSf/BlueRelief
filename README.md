@@ -9,8 +9,7 @@ a player page.
 ```
 a Soloist each ── WebSocket on 127.0.0.1 ─┐
                                           ├─ bluerelief-server :8085 ─ BlueReliefClient ─ Incandenza
-shairport ─ airplay-event ─ airplay.json ─┘   │
-          └ MPRIS bus ────────────────────────┤
+shairport-sync ── MPRIS on the system bus ┘   │
                                               └─ Spotify Web API (libraries)
 ```
 
@@ -66,13 +65,14 @@ takes the speaker. The server sets it back to the level the speaker has.
 Pushes the branch, builds on the board, and installs and restarts only what
 changed. Commit first. It will not start a feature you have switched off, and it
 restarts Spotify or AirPlay, which stops the music, only when their own files
-changed.
+changed. AirPlay is built on the first deploy, and on one with a newer version of
+it, which takes some minutes.
 
 ## Tests
 
 ```sh
 go test ./...
-uv run python -m unittest discover -s tests   # airplay-event
+uv run python -m unittest discover -s tests   # bin/
 swift test --package-path BlueReliefClient
 ```
 
@@ -143,11 +143,26 @@ connected and stayed silent.
   with, so all share that too. `/var/lib/soloist/people` holds the sign-ins, which
   come back after a restart.
 
+## AirPlay
+
+shairport-sync, and nqptp, the clock that AirPlay 2 keeps time by. Debian 12 has
+only the first, from 2021, so the deploy builds both with
+`scripts/install-shairport.sh`. A newer one is a version and a checksum there.
+
+- It listens on TCP 7000 and UDP 319 and 320, and on a few that the kernel picks
+  while a phone plays.
+- When phones list it as "BlueRelief AirPlay (Classic)", it came up without nqptp,
+  as AirPlay 1 on TCP 5000: `systemctl status nqptp`.
+- `busctl --system introspect org.mpris.MediaPlayer2.ShairportSync /org/mpris/MediaPlayer2`
+  shows what the server reads.
+
 ## One-time setup
 
+**Go** — in `/usr/local/go`, from go.dev/dl. It fetches the version `go.mod` names.
+
 **The Spotify app** — at developer.spotify.com/dashboard, PKCE, redirect URI
-`incandenza-spotify://callback`, Web API. In development mode only the accounts
-under User Management can connect. Then
+`incandenza-spotify://callback`, Web API. On the Personal tier its owner, who needs
+Premium, and up to five people under User Management can connect. Then
 `ssh BlueRelief 'sudo bluerelief-config SPOTIFY_CLIENT_ID <id>'`.
 
 **Device keys** — `uv run hub/devices.py list` in Incandenza copies the registry here.
@@ -161,22 +176,13 @@ sudo bluerelief-config SPOTIFY_PEOPLE ding            # ding chooses BlueRelief 
 sudo bluerelief-config SPOTIFY_PEOPLE "ding sienna"   # then she does
 ```
 
-**AirPlay** — before the first deploy:
-
-```sh
-ssh BlueRelief
-sudo apt install shairport-sync avahi-daemon dbus
-sudo cp ~/BlueRelief/etc/shairport-sync/bluerelief-airplay.conf.example \
-  /etc/shairport-sync.conf
-```
-
 ## Layout
 
 ```
 cmd/bluerelief-server   the service
 internal/               server · devices (keys) · accounts · soloist · airplay · spotify (Web API) · state
 BlueReliefClient/       the Swift client Incandenza links
-bin/                    bluerelief-config · -status · -spotify · -bootcause · airplay-event
-etc/                    systemd units · bluerelief.conf.example · host tunables
-scripts/                deploy.sh · install-soloist.sh · find_speaker.py
+bin/                    bluerelief-config · -status · -spotify · -bootcause
+etc/                    systemd units · bluerelief.conf.example · shairport-sync.conf · host tunables
+scripts/                deploy.sh · install-shairport.sh · install-soloist.sh · find_speaker.py
 ```
