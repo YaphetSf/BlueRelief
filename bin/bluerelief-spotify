@@ -68,7 +68,7 @@ run() {
   rm -f "$home/account"
   # bluerelief-server finds the port in the data folder.
   soloist "$base/bin" "$person" --device-name "${SPOTIFY_DEVICE_NAME:-BlueRelief}" --cache-dir /cache \
-    --cache-size 1024 --ws 127.0.0.1:0 --volume-normalization normal 2>&1 | {
+    --cache-size 1024 --ws 127.0.0.1:0 --volume-normalization normal --initial-volume 20 2>&1 | {
     second=
     while IFS= read -r line; do
       echo "$line"
@@ -94,7 +94,8 @@ update() {
   new=$(mktemp -d "$base/new.XXXXXX")
   trap 'rm -rf "$new"' EXIT
   mkdir "$new/bin"
-  curl -fsSL --retry 3 --etag-compare "$base/etag" --etag-save "$new/etag" -o "$new/soloist.tar.gz" "$url"
+  # bin is as old as the build in it. Spotify's server ignores ETags.
+  curl -fsSL --retry 3 --time-cond "$base/bin" --remote-time -o "$new/soloist.tar.gz" "$url"
   if [ ! -s "$new/soloist.tar.gz" ]; then
     echo "nothing new"
     return
@@ -102,20 +103,17 @@ update() {
   tar -xzf "$new/soloist.tar.gz" -C "$new/bin"
   soloist "$new/bin" "" --version
   for person in $(everyone); do
-    if ctl "$person" now 2>/dev/null | grep -qE '^ *(playing|buffering)'; then
+    now=$(ctl "$person" now --json 2>/dev/null | tr -d '[:space:]')
+    # What they play elsewhere shows here too, but is not active.
+    if echo "$now" | grep -q '"is_active":true' && echo "$now" | grep -qE '"status":"(playing|buffering)"'; then
       echo "a song is playing; not installed this time"
       return
     fi
   done
+  touch -r "$new/soloist.tar.gz" "$new/bin"
   rm -rf "$base/bin"
   mv "$new/bin" "$base/bin"
-  mv "$new/etag" "$base/etag"
-  # systemd starts them again, as the new build.
-  for person in $(everyone); do
-    if [ -f "$base/people/$person/data/soloist.pid" ]; then
-      kill "$(cat "$base/people/$person/data/soloist.pid")"
-    fi
-  done
+  sudo -n systemctl try-restart 'bluerelief-spotify@*.service'
 }
 
 case "${1:-}" in

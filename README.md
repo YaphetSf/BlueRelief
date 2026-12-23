@@ -138,7 +138,7 @@ connected and stayed silent.
   in a Debian 13 folder, `/var/lib/soloist/root`.
 - A build stops working 90 days after Spotify made it.
   `bluerelief-spotify-update.timer` installs the newest each morning, unless a
-  song is playing.
+  song is playing on the speaker.
 - One API key serves everyone, and opens only under the device ID it was saved
   with, so all share that too. `/var/lib/soloist/people` holds the sign-ins, which
   come back after a restart.

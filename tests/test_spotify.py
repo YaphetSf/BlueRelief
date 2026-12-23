@@ -1,7 +1,8 @@
-"""Whose Spotify bluerelief-spotify keeps signed in, with a Soloist that only signs in."""
+"""Whose Spotify bluerelief-spotify keeps signed in, with a Soloist that only signs in, and when it gets a new build."""
 
 import os
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,23 @@ echo "2026-12-22 23:10:06.946: logged in as $ACCOUNT"
 [ -z "$STAYS" ] || exit 0
 exec sleep 20
 """
+
+# One that answers `ctl now --json`, with what is in <home>/now.
+NOW = """#!/bin/sh
+for word; do case $word in */people/*/data) home=${word%/data} ;; esac; done
+case "$*" in *"ctl now --json"*) cat "$home/now" ;; esac
+"""
+CURL = """#!/bin/sh
+while [ $# -gt 0 ]; do
+  case $1 in -o) out=$2 ;; --time-cond) held=$2 ;; esac
+  shift
+done
+[ ! "$BUILD" -nt "$held" ] || cp -p "$BUILD" "$out"
+"""
+SUDO = """#!/bin/sh
+echo "$*" >>"$ASKED"
+"""
+RESTART = "systemctl try-restart bluerelief-spotify@*.service"
 
 
 class SignInTests(unittest.TestCase):
@@ -56,6 +74,51 @@ class SignInTests(unittest.TestCase):
         self.assertEqual((refused.returncode, refused.stderr), (1, "bluerelief-spotify: no --help here, only sienna\n"))
         self.assertEqual([person.name for person in self.people.iterdir()], ["sienna"])
         self.assertFalse((self.folder / "ran").exists())
+
+
+class UpdateTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        for name, fake in {"bwrap": NOW, "curl": CURL, "sudo": SUDO}.items():
+            program = self.folder / "path" / name
+            program.parent.mkdir(exist_ok=True)
+            program.write_text(fake)
+            program.chmod(0o755)
+        (self.folder / "soloist").write_text("new")
+        with tarfile.open(self.folder / "build.tar.gz", "w:gz") as build:
+            build.add(self.folder / "soloist", "soloist")
+        (self.folder / "bin").mkdir()
+        (self.folder / "bin" / "soloist").write_text("old")
+        os.utime(self.folder / "bin", (0, 0))
+
+    def update(self, **playing: str) -> str:
+        for person, now in playing.items():
+            (self.folder / "people" / person).mkdir(parents=True)
+            (self.folder / "people" / person / "now").write_text(now)
+        return subprocess.run([BIN / "bluerelief-spotify", "update"], capture_output=True, text=True, timeout=15, check=True,
+                              env={"PATH": f"{self.folder / 'path'}:{os.environ['PATH']}", "TMPDIR": str(self.folder),
+                                   "BLUERELIEF_SOLOIST": str(self.folder), "BUILD": str(self.folder / "build.tar.gz"),
+                                   "ASKED": str(self.folder / "asked")}).stdout
+
+    def test_a_new_build_goes_in_and_everyone_runs_it(self):
+        # What someone plays on their phone is no reason to wait, nor is one who is signed out.
+        self.update(ding='{"type": "playback_state", "status": "playing",\n "is_active": false}', sienna="")
+        self.assertEqual((self.folder / "bin" / "soloist").read_text(), "new")
+        self.assertIn(RESTART, (self.folder / "asked").read_text())
+
+    def test_it_goes_in_once(self):
+        self.update()
+        (self.folder / "asked").unlink()
+        self.assertEqual(self.update(), "nothing new\n")
+        self.assertFalse((self.folder / "asked").exists())
+
+    def test_it_waits_for_a_song_on_the_speaker(self):
+        said = self.update(ding="", sienna='{"is_active": true, "status": "playing"}')
+        self.assertEqual(said, "a song is playing; not installed this time\n")
+        self.assertEqual((self.folder / "bin" / "soloist").read_text(), "old")
+        self.assertFalse((self.folder / "asked").exists())
 
 
 if __name__ == "__main__":
