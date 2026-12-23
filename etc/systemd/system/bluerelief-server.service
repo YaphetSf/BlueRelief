@@ -10,8 +10,10 @@ User=ding
 StateDirectory=BlueRelief
 StateDirectoryMode=0700
 UMask=0077
-# Keys read here: SPOTIFY_CLIENT_ID, SPOTIFY_DEVICE_NAME.
+# Keys read here: SPOTIFY_CLIENT_ID, SPOTIFY_DEVICE_NAME, SPOTIFY_PEOPLE.
 EnvironmentFile=-/etc/BlueRelief/bluerelief.conf
+# By its age bluerelief-config sees whether they were read since the file changed.
+RuntimeDirectory=bluerelief-server
 ExecStart=/usr/local/bin/bluerelief-server
 Restart=always
 RestartSec=2

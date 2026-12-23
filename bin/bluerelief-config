@@ -9,10 +9,12 @@
 #   bluerelief-config AIRPLAY off      set a key, then apply
 #   bluerelief-config apply            reconcile after hand-editing the file
 #   bluerelief-config check AIRPLAY    exit 0 if on, 1 if off
+#   bluerelief-config check SPOTIFY ding    and if ding is in SPOTIFY_PEOPLE
 #
 # `check` is what systemd calls from ExecCondition=, which is why the switches
 # survive a reboot without any enable/disable bookkeeping: units stay enabled,
 # and a unit whose switch is off is skipped at start instead of crash-looping.
+# Only people come and go with `apply`: a unit each, enabled while they are listed.
 #
 # Fail-open: a missing file, a missing key, or a value we don't recognise reads
 # as "on". A config mistake must never silence the music.
@@ -20,6 +22,8 @@
 set -u
 
 CONF=${BLUERELIEF_CONF:-/etc/BlueRelief/bluerelief.conf}
+# bluerelief-server's, made anew whenever it starts.
+STARTED=${BLUERELIEF_STARTED:-/run/bluerelief-server}
 
 SWITCHES="SPOTIFY AIRPLAY"
 TUNABLES="SPOTIFY_CLIENT_ID SPOTIFY_DEVICE_NAME SPOTIFY_PEOPLE"
@@ -57,6 +61,14 @@ is_on() {
         off|OFF|Off|0|false|no) return 1 ;;
         *) return 0 ;;
     esac
+}
+
+# Whether someone has a Spotify here. Without a file, everyone who had one.
+listed() {
+    for person in $(get SPOTIFY_PEOPLE); do
+        [ "$person" != "$1" ] || return 0
+    done
+    [ -z "$1" ] || [ ! -f "$CONF" ]
 }
 
 validate() {
@@ -146,6 +158,12 @@ maybe_sudo() {
 # Bring the running system in line with the file. Units stay enabled either
 # way — ExecCondition handles the boot path, this handles right now.
 apply() {
+    speakers=$(units_for SPOTIFY)
+    for unit in $(systemctl list-units --all --plain --no-legend 'bluerelief-spotify@*' | cut -d ' ' -f 1); do
+        listed "$(echo "$unit" | sed 's/.*@//; s/\.service$//')" || systemctl disable --now "$unit"
+    done
+    # shellcheck disable=SC2086
+    [ -z "$speakers" ] || systemctl enable $speakers
     for key in $SWITCHES; do
         units=$(units_for "$key")
         [ -n "$units" ] || continue
@@ -160,7 +178,9 @@ apply() {
     done
     # Tunables live in bluerelief-server's environment, so they only take
     # effect on restart. try-restart leaves a stopped unit alone.
-    systemctl try-restart bluerelief-server.service >/dev/null 2>&1 || true
+    if [ "$CONF" -nt "$STARTED" ]; then
+        systemctl try-restart bluerelief-server.service
+    fi
 }
 
 cmd=${1:-}
@@ -175,7 +195,7 @@ case "$cmd" in
             echo "usage: bluerelief-config check <KEY>" >&2
             exit 0 # fail-open: never block a unit over a usage error
         fi
-        is_on "$key"
+        is_on "$key" && listed "${3:-}"
         ;;
     apply)
         maybe_sudo apply
@@ -193,11 +213,10 @@ case "$cmd" in
         validate "$key" "$val" || exit 1
         maybe_sudo "$key" "$val"
         write_key "$key" "$val"
-        apply
         if [ "$key" = SPOTIFY_DEVICE_NAME ]; then
-            # shellcheck disable=SC2046
-            systemctl try-restart $(units_for SPOTIFY)
+            systemctl try-restart 'bluerelief-spotify@*.service'
         fi
+        apply
         show
         ;;
 esac

@@ -10,7 +10,7 @@ Type=simple
 User=ding
 # Key read here: SPOTIFY_DEVICE_NAME.
 EnvironmentFile=-/etc/BlueRelief/bluerelief.conf
-ExecCondition=/usr/local/bin/bluerelief-config check SPOTIFY
+ExecCondition=/usr/local/bin/bluerelief-config check SPOTIFY %i
 ExecStart=/usr/local/bin/bluerelief-spotify run %i
 Restart=always
 RestartSec=5

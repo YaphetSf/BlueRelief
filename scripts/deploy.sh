@@ -44,15 +44,6 @@ git checkout -B "$branch" "origin/$branch"
 echo "Building bluerelief-server..."
 go build ./cmd/bluerelief-server
 
-people=$(sed -n 's/^[[:space:]]*SPOTIFY_PEOPLE[[:space:]]*=[[:space:]]*//p' /etc/BlueRelief/bluerelief.conf 2>/dev/null | tail -1)
-speakers=$(for person in $people; do echo "bluerelief-spotify@$person.service"; done)
-
-restart_server=0
-restart_airplay_bridge=0
-restart_spotify=0
-restart_shairport=0
-reload_systemd=0
-
 # Returns 0 if it actually installed, 1 if dst already matched src.
 sync_file() {
   src=$1; dst=$2; mode=$3
@@ -67,95 +58,6 @@ sync_file() {
   echo "  → $dst"
   return 0
 }
-
-echo "Syncing programs..."
-if sync_file bluerelief-server /usr/local/bin/bluerelief-server 0755; then restart_server=1; fi
-for f in bin/*; do
-  [ -e "$f" ] || continue
-  name=$(basename "$f")
-  if sync_file "$f" "/usr/local/bin/$name" 0755; then
-    case "$name" in
-      airplay-event) restart_airplay_bridge=1 ;;
-      bluerelief-spotify) restart_spotify=1 ;;
-    esac
-  fi
-done
-
-echo "Syncing systemd units..."
-for unit in etc/systemd/system/*.service etc/systemd/system/*.timer; do
-  [ -e "$unit" ] || continue
-  name=$(basename "$unit")
-  if sync_file "$unit" "/etc/systemd/system/$name" 0644; then
-    reload_systemd=1
-    case "$name" in
-      bluerelief-server.service) restart_server=1 ;;
-      bluerelief-airplay-bridge.service) restart_airplay_bridge=1 ;;
-      bluerelief-spotify@.service) restart_spotify=1 ;;
-    esac
-  fi
-done
-
-echo "Syncing systemd drop-ins..."
-# shairport-sync.service belongs to apt, so its feature switch lives in a
-# drop-in rather than in a unit file we own.
-for dropin in etc/systemd/system/*.service.d/*.conf; do
-  [ -e "$dropin" ] || continue
-  rel=${dropin#etc/systemd/system/}
-  if sync_file "$dropin" "/etc/systemd/system/$rel" 0644; then
-    reload_systemd=1
-    case "$rel" in
-      shairport-sync.service.d/*) restart_shairport=1 ;;
-    esac
-  fi
-done
-
-if sync_file etc/dbus-1/system.d/bluerelief-airplay.conf /etc/dbus-1/system.d/bluerelief-airplay.conf 0644; then
-  sudo systemctl reload dbus
-  restart_shairport=1
-fi
-
-echo "Syncing runtime tmpfiles..."
-sync_file etc/tmpfiles.d/bluerelief.conf /etc/tmpfiles.d/bluerelief.conf 0644 || true
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/bluerelief.conf
-
-echo "Syncing runtime config..."
-sudo install -d -m 0755 /etc/BlueRelief
-# /etc/BlueRelief/bluerelief.conf is the board's feature state: created once,
-# never overwritten.
-if [ ! -f /etc/BlueRelief/bluerelief.conf ]; then
-  sudo install -m 0644 etc/BlueRelief/bluerelief.conf.example /etc/BlueRelief/bluerelief.conf
-  echo "  → /etc/BlueRelief/bluerelief.conf (new; set SPOTIFY_CLIENT_ID)"
-fi
-if sudo test -f /etc/shairport-sync.conf; then
-  shairport_tmp=$(mktemp)
-  sudo cp /etc/shairport-sync.conf "$shairport_tmp"
-  sed -i -E 's|^[[:space:]]*name[[:space:]]*=.*|  name = "BlueRelief AirPlay";|' "$shairport_tmp"
-  sed -i -E 's|^[[:space:]]*pipe_name[[:space:]]*=.*|  pipe_name = "/run/BlueRelief/airplay-metadata";|' "$shairport_tmp"
-  sed -i -E 's|^[[:space:]]*output_device[[:space:]]*=.*|  output_device = "pipewire";|' "$shairport_tmp"
-  if sudo cmp -s "$shairport_tmp" /etc/shairport-sync.conf; then
-    rm -f "$shairport_tmp"
-  else
-    sudo install -m 0644 "$shairport_tmp" /etc/shairport-sync.conf
-    rm -f "$shairport_tmp"
-    restart_shairport=1
-  fi
-fi
-
-if [ "$reload_systemd" = 1 ]; then
-  echo "systemctl daemon-reload"
-  sudo systemctl daemon-reload
-  # shellcheck disable=SC2086
-  sudo systemctl enable $speakers \
-    bluerelief-server.service \
-    bluerelief-airplay-bridge.service \
-    bluerelief-spotify-update.timer \
-    bluerelief-bootcause.service \
-    wifi-regdomain.service
-fi
-sudo systemctl start bluerelief-spotify-update.timer
-# A oneshot that stays active, so this records the current boot on the first
-# deploy and is a no-op on every later one.
-sudo systemctl start bluerelief-bootcause.service
 
 echo "Syncing host tunables..."
 # Not BlueRelief features: RK3399 and Broadcom-WiFi fixes a reflashed board
@@ -189,57 +91,99 @@ fi
 # on regdomain 00.
 if [ ! -x /usr/sbin/iw ]; then
   echo "  installing iw (wifi-regdomain.service needs it)"
-  sudo apt-get install -y -q iw
+  sudo apt-get install -y -q iw </dev/null
 fi
-sudo systemctl start wifi-regdomain.service
+
+# again <unit>: something it reads has changed, so it is started again below, if it runs.
+restart=
+again() {
+  case "$restart " in
+    *" $1 "*) ;;
+    *) restart="$restart $1" ;;
+  esac
+}
+
+echo "Syncing programs..."
+if sync_file bluerelief-server /usr/local/bin/bluerelief-server 0755; then
+  again bluerelief-server.service
+fi
+for f in bin/*; do
+  name=$(basename "$f")
+  if sync_file "$f" "/usr/local/bin/$name" 0755; then
+    case "$name" in
+      bluerelief-spotify) again 'bluerelief-spotify@*.service' ;;
+      airplay-event) again bluerelief-airplay-bridge.service ;;
+    esac
+  fi
+done
+
+echo "Syncing systemd units..."
+for unit in etc/systemd/system/*.service etc/systemd/system/*.timer; do
+  name=$(basename "$unit")
+  if sync_file "$unit" "/etc/systemd/system/$name" 0644; then
+    case "$name" in
+      bluerelief-spotify@.service) again 'bluerelief-spotify@*.service' ;;
+      bluerelief-server.service | bluerelief-airplay-bridge.service) again "$name" ;;
+    esac
+  fi
+done
+# shairport-sync.service belongs to apt, so its feature switch lives in a
+# drop-in rather than in a unit file we own.
+dropin=etc/systemd/system/shairport-sync.service.d/bluerelief.conf
+if sync_file "$dropin" "/$dropin" 0644; then
+  again shairport-sync.service
+fi
+
+echo "Syncing runtime config..."
+sync_file etc/tmpfiles.d/bluerelief.conf /etc/tmpfiles.d/bluerelief.conf 0644 || true
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/bluerelief.conf
+if sudo test -f /etc/shairport-sync.conf; then
+  shairport_tmp=$(mktemp)
+  sudo cp /etc/shairport-sync.conf "$shairport_tmp"
+  sed -i -E 's|^[[:space:]]*name[[:space:]]*=.*|  name = "BlueRelief AirPlay";|' "$shairport_tmp"
+  sed -i -E 's|^[[:space:]]*pipe_name[[:space:]]*=.*|  pipe_name = "/run/BlueRelief/airplay-metadata";|' "$shairport_tmp"
+  sed -i -E 's|^[[:space:]]*output_device[[:space:]]*=.*|  output_device = "pipewire";|' "$shairport_tmp"
+  if sync_file "$shairport_tmp" /etc/shairport-sync.conf 0644; then
+    again shairport-sync.service
+  fi
+  rm -f "$shairport_tmp"
+fi
+if sync_file etc/dbus-1/system.d/bluerelief-airplay.conf \
+    /etc/dbus-1/system.d/bluerelief-airplay.conf 0644; then
+  sudo systemctl reload dbus
+  again shairport-sync.service
+fi
+# /etc/BlueRelief/bluerelief.conf is the board's feature state: created once,
+# never overwritten.
+if [ ! -f /etc/BlueRelief/bluerelief.conf ]; then
+  sudo install -D -m 0644 etc/BlueRelief/bluerelief.conf.example /etc/BlueRelief/bluerelief.conf
+  echo "  → /etc/BlueRelief/bluerelief.conf (new; set SPOTIFY_CLIENT_ID)"
+fi
+
+sudo systemctl daemon-reload
+sudo systemctl -q enable \
+  bluerelief-server.service \
+  bluerelief-airplay-bridge.service \
+  bluerelief-spotify-update.timer \
+  bluerelief-bootcause.service \
+  wifi-regdomain.service
+if [ -n "$restart" ]; then
+  echo "Restarting what runs of:$restart"
+  # shellcheck disable=SC2086
+  sudo systemctl try-restart $restart
+fi
+# bluerelief-bootcause is a oneshot that stays active, so this records the
+# current boot on the first deploy and is a no-op on every later one.
+sudo systemctl start \
+  bluerelief-server.service \
+  bluerelief-spotify-update.timer \
+  bluerelief-bootcause.service \
+  wifi-regdomain.service
 
 # Every switch is enforced by ExecCondition= at boot; this reconciles what is
 # running right now to whatever the config says.
 echo "Applying feature switches..."
 sudo bluerelief-config apply
 
-# A feature that is switched off must not be restarted back into life just
-# because its binary changed.
-switch_on() {
-  val=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" \
-    /etc/BlueRelief/bluerelief.conf 2>/dev/null | tail -1 | tr -d "[:space:]")
-  case "$val" in
-    off|OFF|Off|0|false|no) return 1 ;;
-    *) return 0 ;;
-  esac
-}
-
-if [ "$restart_spotify" = 1 ] && [ -n "$speakers" ] && switch_on SPOTIFY; then
-  echo "Restarting" $speakers
-  # shellcheck disable=SC2086
-  sudo systemctl restart $speakers
-fi
-if [ "$restart_shairport" = 1 ] && switch_on AIRPLAY; then
-  echo "Restarting shairport-sync"
-  sudo systemctl restart shairport-sync
-fi
-
-if [ "$restart_server" = 1 ]; then
-  echo "Restarting bluerelief-server"
-  sudo systemctl restart bluerelief-server
-fi
-if [ "$restart_airplay_bridge" = 1 ] && switch_on AIRPLAY; then
-  echo "Restarting bluerelief-airplay-bridge"
-  sudo systemctl restart bluerelief-airplay-bridge
-fi
-
-echo "Service status:"
-for svc in bluerelief-server $speakers shairport-sync bluerelief-airplay-bridge bluerelief-spotify-update.timer; do
-  case "$svc" in
-    bluerelief-spotify@*)                     key=SPOTIFY ;;
-    shairport-sync|bluerelief-airplay-bridge) key=AIRPLAY ;;
-    *)                                        key= ;;
-  esac
-  if [ -n "$key" ] && ! switch_on "$key"; then
-    printf "  %-34s off (%s=off)\n" "$svc" "$key"
-    continue
-  fi
-  state=$(systemctl is-active "$svc" 2>/dev/null || true)
-  printf "  %-34s %s\n" "$svc" "$state"
-done
+systemctl list-units --all --no-legend --no-pager 'bluerelief-*' shairport-sync.service
 REMOTE

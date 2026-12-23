@@ -64,8 +64,9 @@ takes the speaker. The server sets it back to the level the speaker has.
 ```
 
 Pushes the branch, builds on the board, and installs and restarts only what
-changed. Commit first. It will not restart a feature you have switched off, and
-it restarts Spotify, which stops the music, only when its unit or script changed.
+changed. Commit first. It will not start a feature you have switched off, and it
+restarts Spotify or AirPlay, which stops the music, only when their own files
+changed.
 
 ## Tests
 
@@ -93,7 +94,8 @@ ssh BlueRelief 'sudo bluerelief-config AIRPLAY off'   # set + apply
 | `SPOTIFY_PEOPLE` | device key names, with spaces between | empty = no Spotify Connect |
 
 Switches are systemd `ExecCondition=`, so an `off` feature is **skipped** at
-boot — `inactive`, no process, no logs. That is correct, not broken.
+boot — `inactive`, no process, no logs. That is correct, not broken. Someone taken
+out of `SPOTIFY_PEOPLE` stops at once, and is still signed in when they are back.
 
 Hand-editing works; follow with `sudo bluerelief-config apply`. The board's copy
 is the only copy — a deploy creates it once from
@@ -150,13 +152,13 @@ under User Management can connect. Then
 
 **Device keys** — `uv run hub/devices.py list` in Incandenza copies the registry here.
 
-**Spotify** — on the board, from its checkout, then deploy:
+**Spotify** — on the board after the first deploy, in `~/BlueRelief`:
 
 ```sh
 ./scripts/install-soloist.sh
-bin/bluerelief-spotify key     # "Spotify Soloist API Key" in the dashboard, Premium
-sudo bin/bluerelief-config SPOTIFY_PEOPLE ding            # ding chooses BlueRelief in Spotify
-sudo bin/bluerelief-config SPOTIFY_PEOPLE "ding sienna"   # then she does
+bluerelief-spotify key     # "Spotify Soloist API Key" in the dashboard, Premium
+sudo bluerelief-config SPOTIFY_PEOPLE ding            # ding chooses BlueRelief in Spotify
+sudo bluerelief-config SPOTIFY_PEOPLE "ding sienna"   # then she does
 ```
 
 **AirPlay** — before the first deploy:
@@ -176,5 +178,5 @@ internal/               server · devices (keys) · accounts · soloist · airpl
 BlueReliefClient/       the Swift client Incandenza links
 bin/                    bluerelief-config · -status · -spotify · -bootcause · airplay-event
 etc/                    systemd units · bluerelief.conf.example · host tunables
-scripts/                deploy.sh · install-soloist.sh
+scripts/                deploy.sh · install-soloist.sh · find_speaker.py
 ```
