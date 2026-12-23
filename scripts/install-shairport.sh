@@ -22,8 +22,9 @@ fetch() {
 }
 
 # build <program> <options of its configure>
+# On two cores and behind everything else: the alarm's Zigbee runs on this board.
 build() {
-  (cd "$1" && shift && autoreconf -fi && ./configure "$@" && nice make -j"$(nproc)") >"$1.log" 2>&1 || {
+  (cd "$1" && shift && nice autoreconf -fi && nice ./configure "$@" && nice make -j2) >"$1.log" 2>&1 || {
     tail -30 "$1.log" >&2
     exit 1
   }
