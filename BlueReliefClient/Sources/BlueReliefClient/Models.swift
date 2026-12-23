@@ -54,13 +54,9 @@ public struct Player: Decodable, Equatable, Sendable {
         return min(now, track?.duration ?? now)
     }
 
-    public mutating func seek(to seconds: TimeInterval) {
-        position = seconds
-        received = .now
-    }
-
     public mutating func setPlaying(_ playing: Bool) {
-        seek(to: position(at: .now))
+        position = position(at: .now)
+        received = .now
         isPlaying = playing
     }
 }

@@ -51,7 +51,9 @@ added to `scopes` has to connect again.
 **One source at a time.** When music sounds from AirPlay or someone's Spotify, the
 server pauses the others; choosing BlueRelief with a paused song stops nobody.
 Anyone with a device key can pause, skip and turn up what plays. Someone else's
-Spotify that is paused is out of the way: the caller sees their own.
+Spotify that is paused is out of the way: the caller sees their own. Only the one
+who paused it still has it before them and can play it on, for 15 minutes, or until
+it plays again, another source starts or it leaves the speaker.
 
 **One level.** Every Spotify has a volume of its own, and sends it along when it
 takes the speaker. The server sets it back to the level the speaker has.

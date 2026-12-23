@@ -37,8 +37,6 @@ import Testing
         #expect(player.position(at: .now.addingTimeInterval(600)) == 60)
         player.setPlaying(false)
         #expect(abs(player.position(at: .now.addingTimeInterval(10)) - 30) < 1)
-        player.seek(to: 5)
-        #expect(player.position(at: .now) == 5)
 
         let podcast = try JSONDecoder().decode(Player.self, from: Data(Self.podcast.utf8))
         #expect(abs(podcast.position(at: .now.addingTimeInterval(10)) - 16) < 1)

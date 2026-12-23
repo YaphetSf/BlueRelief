@@ -45,6 +45,8 @@ var (
 	hideAfter = 10 * time.Second
 	// revealAgain is when a speaker that could not be shown, or hidden, is tried once more.
 	revealAgain = 30 * time.Second
+	// undoFor is how long someone else's music stays with whoever paused it, who may want it to go on after all.
+	undoFor = 15 * time.Minute
 )
 
 // Source is what plays on the speaker: AirPlay, or a person's Spotify.
@@ -86,6 +88,9 @@ type Server struct {
 	sources map[string]state.State
 	// holder is the source that has the speaker, or "".
 	holder string
+	// pausedBy is who paused the holder's Spotify without it being theirs, while they can still undo that, or nil.
+	// Every pause has a pointer of its own.
+	pausedBy *string
 	// level is what every Spotify plays at, or nil until one has told. heard is
 	// whose played last, or "" once they left, and since when.
 	level    *int
@@ -119,7 +124,7 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 	mux.HandleFunc("GET "+artworkPath, s.artwork)
 	handle("POST /v1/speaker", s.claim)
 	handle("POST /v1/player/play", s.play)
-	handle("POST /v1/player/pause", s.transport(Source.Pause))
+	handle("POST /v1/player/pause", s.pause)
 	handle("POST /v1/player/next", s.transport(Source.Next))
 	handle("POST /v1/player/previous", s.transport(Source.Previous))
 	handle("POST /v1/player/volume", s.volume)
@@ -206,7 +211,7 @@ func (s *Server) take(source string, now state.State) (losers []string, off bool
 	s.sources[source] = now
 	switch {
 	case plays(now) && !plays(was):
-		s.holder = source
+		s.holder, s.pausedBy = source, nil
 		for other, doing := range s.sources {
 			if other != source && plays(doing) {
 				losers = append(losers, other)
@@ -215,7 +220,7 @@ func (s *Server) take(source string, now state.State) (losers []string, off bool
 	case now.Source.Active && s.holder == "":
 		s.holder = source
 	case !now.Source.Active && s.holder == source:
-		s.holder = ""
+		s.holder, s.pausedBy = "", nil
 		for other, doing := range s.sources {
 			if doing.Source.Active && (s.holder == "" || other < s.holder) {
 				s.holder = other
@@ -225,9 +230,14 @@ func (s *Server) take(source string, now state.State) (losers []string, off bool
 	if source != state.AirPlay {
 		off = s.offLevel(source, was, now)
 	}
+	s.tell()
+	return losers, off
+}
+
+// tell has everyone who waits look at the speaker again.
+func (s *Server) tell() {
 	close(s.changed)
 	s.changed = make(chan struct{})
-	return losers, off
 }
 
 // offLevel keeps every Spotify at one level, and says when this one has to be
@@ -411,10 +421,11 @@ func (s *Server) Prune(ctx context.Context) {
 
 // seen names the source a caller has before them, or "" when there is none:
 // what the speaker plays, or else their own. Someone else's that is paused is
-// not in their way.
+// not in their way, unless they have just paused it themselves.
 func (s *Server) seen(caller string) string {
 	holder := s.holder
-	if holder == "" || holder == caller || holder == state.AirPlay || plays(s.sources[holder]) {
+	undo := s.pausedBy != nil && *s.pausedBy == caller
+	if holder == "" || holder == caller || holder == state.AirPlay || plays(s.sources[holder]) || undo {
 		return holder
 	}
 	if s.sources[caller].Source.Active {
@@ -610,6 +621,33 @@ func (s *Server) transport(command func(Source, context.Context) error) func(*ht
 			return nil, err
 		}
 		return nil, command(source, r.Context())
+	}
+}
+
+// pause stops what the caller sees. Someone else's Spotify then stays before
+// them for a while. That is noted first: their page may hear that it has stopped
+// before Spotify answers.
+func (s *Server) pause(r *http.Request, caller string) (any, error) {
+	s.mu.Lock()
+	if s.holder != caller && s.holder != state.AirPlay && plays(s.sources[s.holder]) {
+		s.pausedBy = &caller
+		time.AfterFunc(undoFor, func() { s.letGo(&caller) })
+	}
+	s.mu.Unlock()
+	reply, err := s.transport(Source.Pause)(r, caller)
+	if err != nil {
+		s.letGo(&caller)
+	}
+	return reply, err
+}
+
+// letGo ends what a pause has kept before the one who made it.
+func (s *Server) letGo(pausedBy *string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pausedBy == pausedBy {
+		s.pausedBy = nil
+		s.tell()
 	}
 }
 

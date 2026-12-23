@@ -105,12 +105,16 @@ type fake struct {
 	name   string
 	states chan state.State
 	taken  chan struct{}
-	// claimed is what a claim ends with.
+	// claimed is what a claim ends with, and paused what a pause does.
 	claimed func(context.Context) error
+	paused  func() error
 }
 
-func (f *fake) Play(context.Context) error     { return f.add(f.name + " play") }
-func (f *fake) Pause(context.Context) error    { return f.add(f.name + " pause") }
+func (f *fake) Play(context.Context) error { return f.add(f.name + " play") }
+func (f *fake) Pause(context.Context) error {
+	f.add(f.name + " pause")
+	return f.paused()
+}
 func (f *fake) Next(context.Context) error     { return f.add(f.name + " next") }
 func (f *fake) Previous(context.Context) error { return f.add(f.name + " previous") }
 func (f *fake) Volume(_ context.Context, percent int) error {
@@ -182,7 +186,7 @@ func newRig(t *testing.T) *rig {
 		recent: `{"items": [{"track": {"uri": "spotify:track:1"}}, {"track": {"uri": "spotify:track:2"}}]}`}
 	for source, name := range map[string]string{state.AirPlay: "airplay", "ding": "ding's", "guest": "guest's"} {
 		r.sources[source] = &fake{calls: made, name: name, states: make(chan state.State), taken: make(chan struct{}),
-			claimed: func(context.Context) error { return nil }}
+			claimed: func(context.Context) error { return nil }, paused: func() error { return nil }}
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		body, _ := io.ReadAll(request.Body)
@@ -595,6 +599,136 @@ func TestTwoPeopleShareTheSpeaker(t *testing.T) {
 	}
 	if status, _ := r.ask("newcomer", "POST", "/v1/player/play", ""); status != 409 {
 		t.Errorf("newcomer's play: %d", status)
+	}
+}
+
+// pausedByTheVisitor is a rig whose speaker had ding's music until the visitor paused it, and their phone's stream
+// from then on. A song of their own is there too, and paused.
+func pausedByTheVisitor(t *testing.T) (*rig, <-chan Player) {
+	t.Helper()
+	r := playing(t, "ding")
+	r.now("guest", spotifyIs(false))
+	stream := r.stream("visitor")
+	next(t, stream)
+	r.visitorPauses()
+	if player := next(t, stream); player.Person != "ding" || player.IsPlaying || player.Track == nil {
+		t.Fatalf("what they paused = %+v", player)
+	}
+	return r, stream
+}
+
+func (r *rig) visitorPauses() {
+	r.t.Helper()
+	if status, answer := r.ask("visitor", "POST", "/v1/player/pause", ""); status != 204 {
+		r.t.Fatalf("pause: %d %s", status, answer)
+	}
+	r.until("ding's pause")
+	r.now("ding", spotifyIs(false))
+}
+
+func TestWhoeverPausesSomeoneElsesMusicCanHaveItGoOn(t *testing.T) {
+	r, stream := pausedByTheVisitor(t)
+	// It is in nobody else's way.
+	if _, body := r.ask("newcomer", "GET", "/v1/player", ""); strings.Contains(body, "source") {
+		t.Errorf("newcomer sees %s", body)
+	}
+	for _, asked := range [][3]string{
+		{"seek", `{"position_ms": 5}`, "seek 5"}, {"volume", `{"percent": 30}`, "volume 30"}, {"next", "", "next"},
+		{"pause", "", "pause"}, {"play", "", "play"},
+	} {
+		if status, answer := r.ask("visitor", "POST", "/v1/player/"+asked[0], asked[1]); status != 204 {
+			t.Errorf("%s: %d %s", asked[0], status, answer)
+		}
+		r.until("ding's " + asked[2])
+	}
+	r.now("ding", spotifyIs(true))
+	if player := next(t, stream); player.Person != "ding" || !player.IsPlaying {
+		t.Errorf("played on = %+v", player)
+	}
+	// Once it plays again there is nothing left to undo, and what ding pauses is ding's.
+	r.ask("owner", "POST", "/v1/player/pause", "")
+	r.now("ding", spotifyIs(false))
+	if player := next(t, stream); player.Person != "guest" {
+		t.Errorf("paused by ding = %+v", player)
+	}
+}
+
+func TestWhatTheyPausedStaysWhileSpotifyHasYetToAnswer(t *testing.T) {
+	r := playing(t, "ding")
+	r.now("guest", spotifyIs(false))
+	stream := r.stream("visitor")
+	next(t, stream)
+	answer, answered := make(chan struct{}), make(chan struct{})
+	r.sources["ding"].paused = func() error { <-answer; return nil }
+	go func() {
+		r.ask("visitor", "POST", "/v1/player/pause", "")
+		close(answered)
+	}()
+	r.until("ding's pause")
+	r.now("ding", spotifyIs(false))
+	if player := next(t, stream); player.Person != "ding" || player.IsPlaying {
+		t.Errorf("before the answer = %+v", player)
+	}
+	close(answer)
+	<-answered
+	silent(t, stream, "the answer")
+}
+
+func TestWhatTheyPausedStaysUntilSomethingElseHappens(t *testing.T) {
+	for name, test := range map[string]struct {
+		happens func(r *rig)
+		source  string
+		person  string
+	}{
+		"their own starts":      {func(r *rig) { r.now("guest", spotifyIs(true)) }, state.Spotify, "guest"},
+		"AirPlay starts":        {func(r *rig) { r.now(state.AirPlay, r.airplay()) }, state.AirPlay, ""},
+		"it leaves the speaker": {func(r *rig) { r.now("ding", signedIn) }, state.Spotify, "guest"},
+	} {
+		r, stream := pausedByTheVisitor(t)
+		test.happens(r)
+		if player := next(t, stream); player.Source != test.source || player.Person != test.person {
+			t.Errorf("%s: %+v", name, player)
+		}
+		// Back on the speaker, and paused, it is not before them again.
+		r.now("guest", signedIn)
+		r.now(state.AirPlay, gone)
+		r.now("ding", spotifyIs(false))
+		r.holds("ding")
+		if _, body := r.ask("visitor", "GET", "/v1/player", ""); strings.Contains(body, "source") {
+			t.Errorf("%s: later they see %s", name, body)
+		}
+	}
+}
+
+func TestWhatTheyPausedLeavesTheirPageByItself(t *testing.T) {
+	was := undoFor
+	t.Cleanup(func() { undoFor = was })
+	undoFor = 500 * time.Millisecond
+	r, stream := pausedByTheVisitor(t)
+	if player := next(t, stream); player.Person != "guest" {
+		t.Errorf("after a while = %+v", player)
+	}
+
+	// The time of one pause is not that of the next.
+	r, stream = pausedByTheVisitor(t)
+	undoFor = time.Hour
+	r.now("ding", spotifyIs(true))
+	next(t, stream)
+	r.visitorPauses()
+	next(t, stream)
+	time.Sleep(500 * time.Millisecond)
+	silent(t, stream, "the first pause is over")
+}
+
+func TestAPauseThatFailedKeepsNothing(t *testing.T) {
+	r := playing(t, "ding")
+	r.sources["ding"].paused = func() error { return errors.New("Spotify did not answer pause") }
+	if status, _ := r.ask("visitor", "POST", "/v1/player/pause", ""); status != 502 {
+		t.Errorf("pause: %d", status)
+	}
+	r.now("ding", spotifyIs(false))
+	if _, body := r.ask("visitor", "GET", "/v1/player", ""); strings.Contains(body, "source") {
+		t.Errorf("they see %s", body)
 	}
 }
 
