@@ -94,6 +94,11 @@ public final class BlueReliefClient: Sendable {
         return try await !send(request("speaker", method: "POST"), as: Reply.self).choose
     }
 
+    /// Stops the person's own Spotify on the speaker and lets the speaker go. A claim brings it back.
+    public func releaseSpeaker() async throws {
+        _ = try await data(for: request("speaker", method: "DELETE"))
+    }
+
     /// Resumes what is on the speaker.
     public func play() async throws { try await tell("player/play") }
     /// Plays a playlist of the person's own, which gives them the speaker.

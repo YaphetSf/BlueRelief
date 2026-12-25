@@ -128,6 +128,7 @@ func (f *fake) Shuffle(_ context.Context, on bool) error {
 }
 func (f *fake) Repeat(_ context.Context, mode string) error { return f.add(f.name + " repeat " + mode) }
 func (f *fake) Activate(context.Context) error              { return f.add(f.name + " activate") }
+func (f *fake) Release(context.Context) error               { return f.add(f.name + " release") }
 func (f *fake) Claim(ctx context.Context) error {
 	f.add(f.name + " claim")
 	return f.claimed(ctx)
@@ -811,6 +812,33 @@ func TestClaimingTheSpeaker(t *testing.T) {
 	claim("visitor", 200, `{"choose":false}`)
 	r.until("ding's pause")
 	r.holds("guest")
+}
+
+func TestReleasingTheSpeaker(t *testing.T) {
+	r := playing(t, "ding")
+	release := func(key string, status int, answer string) {
+		t.Helper()
+		if got, body := r.ask(key, "DELETE", "/v1/speaker", ""); got != status || body != answer {
+			t.Errorf("release: %d %s", got, body)
+		}
+	}
+	release("newcomer", 409, `{"error":"BlueRelief has no Spotify for you"}`)
+	// Nobody lets go of somebody else's.
+	r.now("guest", signedIn)
+	release("visitor", 204, "")
+	r.quiet()
+	r.holds("ding")
+
+	release("owner", 204, "")
+	r.until("ding's release")
+	r.now("ding", signedIn)
+	r.holds("")
+	if _, body := r.ask("owner", "GET", "/v1/player", ""); strings.Contains(body, "source") || !strings.Contains(body, `"ready":true`) {
+		t.Errorf("after it: %s", body)
+	}
+	// There is nothing to let go of twice.
+	release("owner", 204, "")
+	r.quiet()
 }
 
 func TestAClaimGoesOnWithoutThePhone(t *testing.T) {

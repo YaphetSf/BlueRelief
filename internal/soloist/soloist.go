@@ -194,6 +194,11 @@ func (p Player) Activate(ctx context.Context) error {
 	return p.command(ctx, command{Command: "activate"})
 }
 
+// Release stops their Spotify on the speaker and has it play there no longer. It stays signed in.
+func (p Player) Release(ctx context.Context) error {
+	return p.command(ctx, command{Command: "pause"}, command{Command: "deactivate"})
+}
+
 func (p Player) Play(ctx context.Context) error  { return p.command(ctx, command{Command: "play"}) }
 func (p Player) Pause(ctx context.Context) error { return p.command(ctx, command{Command: "pause"}) }
 func (p Player) Next(ctx context.Context) error  { return p.command(ctx, command{Command: "skip_next"}) }

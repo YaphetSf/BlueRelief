@@ -67,6 +67,8 @@ type Speaker interface {
 	Activate(ctx context.Context) error
 	// Claim also has it go on with what they last had, and returns once that sounds.
 	Claim(ctx context.Context) error
+	// Release stops it and lets the speaker go.
+	Release(ctx context.Context) error
 	Seek(ctx context.Context, positionMS int) error
 	Shuffle(ctx context.Context, on bool) error
 	Repeat(ctx context.Context, mode string) error
@@ -123,6 +125,7 @@ func (s *Server) Handler(ctx context.Context) http.Handler {
 	mux.HandleFunc("GET /v1/events", s.events)
 	mux.HandleFunc("GET "+artworkPath, s.artwork)
 	handle("POST /v1/speaker", s.claim)
+	handle("DELETE /v1/speaker", s.release)
 	handle("POST /v1/player/play", s.play)
 	handle("POST /v1/player/pause", s.pause)
 	handle("POST /v1/player/next", s.transport(Source.Next))
@@ -322,6 +325,18 @@ func (s *Server) claim(r *http.Request, caller string) (any, error) {
 		err = errors.New("Spotify did not start")
 	}
 	return map[string]bool{"choose": false}, err
+}
+
+// release takes the caller's own Spotify off the speaker, which is then nobody's
+// or whose music waits there. It stays signed in, so a claim brings it back.
+func (s *Server) release(r *http.Request, caller string) (any, error) {
+	speaker, now, err := s.own(caller)
+	if err != nil || !now.Active {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), commandLimit)
+	defer cancel()
+	return nil, speaker.Release(ctx)
 }
 
 // playRecent starts what the caller last played, and returns once that sounds.

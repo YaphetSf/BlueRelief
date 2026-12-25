@@ -66,12 +66,13 @@ import Testing
         try await client.seek(to: 1.5)
         try await client.setShuffle(true)
         try await client.setRepeat(.track)
+        try await client.releaseSpeaker()
         try await client.signOut()
         #expect(sent.all == [
             "POST /v1/player/play ", #"POST /v1/player/play {"context":"p"}"#, #"POST /v1/player/play {"tracks":["t"]}"#,
             "POST /v1/player/pause ", "POST /v1/player/next ", "POST /v1/player/previous ",
             #"POST /v1/player/volume {"percent":30}"#, #"POST /v1/player/seek {"position_ms":1500}"#,
-            #"POST /v1/player/shuffle {"on":true}"#, #"POST /v1/player/repeat {"mode":"track"}"#, "DELETE /v1/account ",
+            #"POST /v1/player/shuffle {"on":true}"#, #"POST /v1/player/repeat {"mode":"track"}"#, "DELETE /v1/speaker ", "DELETE /v1/account ",
         ])
     }
 

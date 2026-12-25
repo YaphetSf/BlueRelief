@@ -24,6 +24,7 @@ Incandenza's `docs/devices.md`; `hub/devices.py` there puts the file here.
 | `GET /v1/player` | source, whose it is (`person`) or which phone sends it (`sender`), track, position and its `speed`, volume, shuffle, repeat; `ready` when the caller's own Spotify is signed in on the speaker |
 | `GET /v1/events` | the same as `player` events, whenever what a phone shows by itself is no longer right |
 | `POST /v1/speaker` | gives the speaker to the caller's own Spotify, and answers once it plays there: what they last had, or else their recent songs; `{"choose": true}` when they first have to choose BlueRelief in Spotify |
+| `DELETE /v1/speaker` | stops the caller's own Spotify there and lets the speaker go; it stays signed in |
 | `POST /v1/player/{play,pause,next,previous}` | `play` takes `{"context": uri}` or `{"tracks": [uri]}` to start something, which gives the caller the speaker |
 | `POST /v1/player/{volume,seek,shuffle,repeat}` | `{"percent"}`, `{"position_ms"}`, `{"on"}`, `{"mode": "off"\|"context"\|"track"}` |
 | `GET /v1/library/{playlists,recent}` | the caller's own |

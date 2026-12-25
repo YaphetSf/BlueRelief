@@ -145,7 +145,7 @@ func TestCommandsAndTheirAnswers(t *testing.T) {
 	})
 	ctx := context.Background()
 	for _, err := range []error{player.Play(ctx), player.Pause(ctx), player.Next(ctx), player.Previous(ctx), player.Volume(ctx, 0),
-		player.Seek(ctx, 5), player.Shuffle(ctx, false), player.Repeat(ctx, "context"), player.Repeat(ctx, "track"), player.Activate(ctx)} {
+		player.Seek(ctx, 5), player.Shuffle(ctx, false), player.Repeat(ctx, "context"), player.Repeat(ctx, "track"), player.Activate(ctx), player.Release(ctx)} {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,6 +163,8 @@ func TestCommandsAndTheirAnswers(t *testing.T) {
 		`{"type":"command","command":"set_repeat_context","enabled":false}`,
 		`{"type":"command","command":"set_repeat_track","enabled":true}`,
 		`{"type":"command","command":"activate"}`,
+		`{"type":"command","command":"pause"}`,
+		`{"type":"command","command":"deactivate"}`,
 	}
 	if !slices.Equal(asked, want) {
 		t.Fatalf("asked %q", asked)
